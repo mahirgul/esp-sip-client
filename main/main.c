@@ -56,6 +56,7 @@ static void on_state_changed(const app_state_t *st)
     audio_hal_set_volume(st->volume);
     static app_config_t s_obs_cfg;
     app_config_get(&s_obs_cfg);
+    audio_hal_set_mic_gain(s_obs_cfg.mic_gain);
     board_set_touch_hold_ms((uint16_t)s_obs_cfg.dial_hold_sec * 1000);
 
     if (st->call_state == CALL_STATE_RINGING_IN) {
