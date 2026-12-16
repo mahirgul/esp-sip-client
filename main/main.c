@@ -231,7 +231,7 @@ static void on_button_event(board_btn_event_t ev)
     app_state_get(&s_btn_st);
 
     if (s_btn_st.screen_asleep) {
-        if (ev == BTN_EVENT_PHYS_SHORT) {
+        if (ev == BTN_EVENT_PHYS_SHORT || ev == BTN_EVENT_TAP) {
             wake_screen();
         }
         return;

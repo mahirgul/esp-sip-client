@@ -140,10 +140,11 @@ esp_err_t audio_hal_init(uint8_t speaker_vol, uint8_t mic_gain)
         return ESP_FAIL;
     }
 
-    audio_hal_set_volume(speaker_vol);
     audio_hal_set_mic_gain(mic_gain);
 
-    // Explicitly configure PA enable pin and play a short startup chime to verify speaker
+    // Explicitly configure PA enable pin and play a short startup chime at soft volume (<=30%)
+    uint8_t chime_vol = (speaker_vol > 30) ? 30 : speaker_vol;
+    audio_hal_set_volume(chime_vol);
     gpio_config_t pa_cfg = {
         .pin_bit_mask = (1ULL << PIN_AUDIO_PA_EN),
         .mode = GPIO_MODE_OUTPUT,
@@ -171,7 +172,9 @@ esp_err_t audio_hal_init(uint8_t speaker_vol, uint8_t mic_gain)
     memset(chime, 0, sizeof(chime));
     audio_hal_write_pcm(chime, AUDIO_FRAME_SAMPLES, 50);
     audio_hal_set_pa_enabled(false); // Keep PA muted when idle
-    ESP_LOGI(TAG, "Startup chime played (%d/20 frames ok, PA GPIO %d)", wr_ok, PIN_AUDIO_PA_EN);
+    audio_hal_set_volume(speaker_vol); // Restore configured speaker volume
+    ESP_LOGI(TAG, "Startup chime played at vol=%u%% (%d/20 frames ok, PA GPIO %d)",
+             chime_vol, wr_ok, PIN_AUDIO_PA_EN);
 
     ESP_LOGI(TAG, "ES8311 full-duplex audio initialized (8kHz 16-bit mono, vol=%u, mic=%u)",
              speaker_vol, mic_gain);
