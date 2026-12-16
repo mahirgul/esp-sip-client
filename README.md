@@ -26,8 +26,8 @@ Turns an inexpensive circular ESP32-S3 voice box into a full-duplex Asterisk / F
   - **Missed Call Badge & Auto Sleep:** Red missed-call badge + RGB LED (`IO48`) indicator, idle backlight sleep with physical button wake
 - **Zero-Friction Wi-Fi & Unified Web Portal**
   - **Automatic Hotspot Fallback:** Boots into SoftAP (`AiPBX-Box-XXXX`, `192.168.4.1`) with Captive Portal DNS if no Wi-Fi is saved or unreachable (or hold the left button for 5s anytime)
-  - **Same Web UI in STA Mode:** Accessible via LAN IP or mDNS (`http://aipbx-box.local`), protected by HttpOnly cookie session login (default password: `admin`)
-  - Configure Wi-Fi (with live network scan), SIP subscriber settings, 10-entry Phonebook, Speaker/Mic levels, Brightness, Sleep Timeout, and Dial Hold Time — applied live without rebooting
+  - **Bright 4-Tab Web UI (`SIP` · `Phonebook` · `Wi-Fi` · `Device`):** Accessible in both Hotspot mode (`http://192.168.4.1`) and normal STA mode (`http://<ip>` / `http://aipbx-box.local`), protected by HttpOnly cookie session login (default password: `admin`)
+  - **Live Apply (No Reboot Needed):** Phonebook (10 contacts), Speaker Volume, Microphone Gain, Screen Brightness, Sleep Timeout, Dial Hold Time, and Web Password apply immediately on **Save Only** (reboot is only needed when changing Wi-Fi or SIP server credentials)
 
 ## Supported Hardware
 
