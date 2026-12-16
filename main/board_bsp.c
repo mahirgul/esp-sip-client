@@ -337,18 +337,51 @@ void board_led_set_rgb(uint8_t r, uint8_t g, uint8_t b)
 
 void board_read_battery(uint16_t *mv_out, uint8_t *pct_out, bool *charging_out)
 {
-    int raw = 0;
+    int sum = 0;
+    int samples = 0;
     if (s_adc_handle) {
-        adc_oneshot_read(s_adc_handle, ADC_CHANNEL_0, &raw);
+        for (int i = 0; i < 4; i++) {
+            int raw = 0;
+            if (adc_oneshot_read(s_adc_handle, ADC_CHANNEL_0, &raw) == ESP_OK) {
+                sum += raw;
+                samples++;
+            }
+        }
     }
-    // Approximate divider ratio (2:1) on 3.3V ADC full-scale (4095)
-    uint32_t mv = (uint32_t)raw * 3300 * 2 / 4095;
-    uint8_t pct = 0;
-    if (mv >= 4150) pct = 100;
-    else if (mv <= 3300) pct = 0;
-    else pct = (uint8_t)((mv - 3300) * 100 / (4150 - 3300));
+    int avg_adc = (samples > 0) ? (sum / samples) : 0;
 
-    bool charging = (gpio_get_level(PIN_BATTERY_CHARGING) == 0);
+    // Official Spotpear ESP32-S3-1.28-BOX calibrated Li-Po ADC lookup curve
+    static const struct {
+        uint16_t adc;
+        uint8_t pct;
+    } levels[] = {
+        {1980,   0},
+        {2081,  20},
+        {2163,  40},
+        {2250,  60},
+        {2340,  80},
+        {2480, 100},
+    };
+
+    uint8_t pct = 0;
+    if (avg_adc <= levels[0].adc) {
+        pct = 0;
+    } else if (avg_adc >= levels[5].adc) {
+        pct = 100;
+    } else {
+        for (int i = 0; i < 5; i++) {
+            if (avg_adc >= levels[i].adc && avg_adc < levels[i + 1].adc) {
+                pct = (uint8_t)(levels[i].pct +
+                    ((avg_adc - levels[i].adc) * (levels[i + 1].pct - levels[i].pct)) /
+                    (levels[i + 1].adc - levels[i].adc));
+                break;
+            }
+        }
+    }
+
+    // Approximate pack voltage in mV (2480 -> ~4200 mV, 1980 -> ~3350 mV)
+    uint32_t mv = (uint32_t)avg_adc * 4200 / 2480;
+    bool charging = (gpio_get_level(PIN_BATTERY_CHARGING) == 1) && (pct < 100);
 
     if (mv_out) *mv_out = (uint16_t)mv;
     if (pct_out) *pct_out = pct;
