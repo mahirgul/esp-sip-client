@@ -71,6 +71,7 @@ static const char INDEX_HTML[] =
 "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
 "<meta name='viewport' content='width=device-width,initial-scale=1'>"
 "<title>ESP-SIP-Client Settings</title>"
+"<link rel='icon' type='image/svg+xml' href='/favicon.ico'>"
 "<style>"
 ":root{--bg:#f1f5f9;--card:#ffffff;--bd:#cbd5e1;--tx:#0f172a;--mut:#475569;--ac:#0284c7;--acbg:#e0f2fe;--ok:#16a34a;--err:#dc2626;--in:#f8fafc}"
 "*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--tx);padding:18px}"
@@ -273,6 +274,19 @@ static char *read_req_body(httpd_req_t *req, int max_len)
     }
     buf[total] = '\0';
     return buf;
+}
+
+static const char FAVICON_SVG[] =
+"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'>"
+"<circle cx='32' cy='32' r='30' fill='#0f172a' stroke='#16a34a' stroke-width='4'/>"
+"<path d='M22 19c-2 0-4 2-4 4 0 13 10 23 23 23 2 0 4-2 4-4v-5c0-1-1-2-2-2l-5-1c-1 0-2 0-3 1l-2 2c-4-2-7-5-9-9l2-2c1-1 1-2 1-3l-1-5c0-1-1-2-2-2h-2z' fill='#22c55e'/>"
+"</svg>";
+
+static esp_err_t handle_favicon(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "image/svg+xml");
+    httpd_resp_set_hdr(req, "Cache-Control", "public, max-age=86400");
+    return httpd_resp_send(req, FAVICON_SVG, HTTPD_RESP_USE_STRLEN);
 }
 
 static esp_err_t handle_index(httpd_req_t *req)
@@ -570,6 +584,7 @@ esp_err_t web_portal_start(void)
 
     const httpd_uri_t uris[] = {
         { .uri = "/",                   .method = HTTP_GET,  .handler = handle_index },
+        { .uri = "/favicon.ico",        .method = HTTP_GET,  .handler = handle_favicon },
         { .uri = "/api/login",          .method = HTTP_POST, .handler = handle_api_login },
         { .uri = "/api/logout",         .method = HTTP_POST, .handler = handle_api_logout },
         { .uri = "/api/status",         .method = HTTP_GET,  .handler = handle_api_status },
