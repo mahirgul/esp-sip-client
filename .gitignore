@@ -1,0 +1,19 @@
+# ESP-IDF build artifacts & local config
+build/
+managed_components/
+sdkconfig
+sdkconfig.old
+dependencies.lock
+
+# Local backups, tools & binaries
+backup/
+.venv/
+*.bin
+*.elf
+*.map
+*.log
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/

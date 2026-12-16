@@ -1,0 +1,15 @@
+menu "ESP-SIP-Client Defaults"
+
+config DEFAULT_WIFI_SSID
+    string "Default Wi-Fi SSID (leave blank for Hotspot Setup Mode)"
+    default ""
+
+config DEFAULT_WIFI_PASS
+    string "Default Wi-Fi Password"
+    default ""
+
+config DEFAULT_WEB_PASS
+    string "Default Web Portal Admin Password"
+    default "admin"
+
+endmenu

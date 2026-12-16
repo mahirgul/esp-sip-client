@@ -1,0 +1,588 @@
+#include "web_portal.h"
+#include "app_config.h"
+#include "app_state.h"
+#include "wifi_manager.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "cJSON.h"
+#include "esp_http_server.h"
+#include "esp_log.h"
+#include "esp_mac.h"
+#include "esp_random.h"
+#include "esp_system.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+#define TAG "web_portal"
+
+static httpd_handle_t s_server = NULL;
+static char s_session_token[33] = {0};
+
+static void rotate_session_token(void)
+{
+    uint8_t rnd[16];
+    esp_fill_random(rnd, sizeof(rnd));
+    for (int i = 0; i < 16; i++) {
+        snprintf(s_session_token + i * 2, 3, "%02x", rnd[i]);
+    }
+}
+
+static bool const_time_eq(const char *a, const char *b)
+{
+    if (!a || !b) return false;
+    size_t la = strlen(a), lb = strlen(b);
+    if (la != lb) return false;
+    uint8_t diff = 0;
+    for (size_t i = 0; i < la; i++) {
+        diff |= (uint8_t)(a[i] ^ b[i]);
+    }
+    return diff == 0;
+}
+
+static bool is_authenticated(httpd_req_t *req)
+{
+    if (s_session_token[0] == '\0') return false;
+    char cookie[256] = {0};
+    if (httpd_req_get_hdr_value_str(req, "Cookie", cookie, sizeof(cookie)) != ESP_OK) {
+        return false;
+    }
+    const char *p = strstr(cookie, "aipbx_sid=");
+    if (!p) return false;
+    p += 10;
+    char tok[33] = {0};
+    for (int i = 0; i < 32 && p[i] && p[i] != ';' && p[i] != ' '; i++) {
+        tok[i] = p[i];
+    }
+    return const_time_eq(tok, s_session_token);
+}
+
+static esp_err_t require_auth(httpd_req_t *req)
+{
+    if (is_authenticated(req)) return ESP_OK;
+    httpd_resp_set_status(req, "401 Unauthorized");
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, "{\"error\":\"unauthorized\"}");
+    return ESP_FAIL;
+}
+
+static const char INDEX_HTML[] =
+"<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+"<meta name='viewport' content='width=device-width,initial-scale=1'>"
+"<title>AiPBX Box Settings</title>"
+"<style>"
+":root{--bg:#0b1020;--card:#131b31;--bd:#233052;--tx:#e8eefc;--mut:#92a3c7;--ac:#38bdf8;--ok:#22c55e;--warn:#f59e0b;--err:#ef4444}"
+"*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--tx);padding:16px}"
+".wrap{max-width:680px;margin:0 auto}.hdr{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}"
+"h1{font-size:22px;margin:0;display:flex;align-items:center;gap:10px}"
+".badge{font-size:12px;padding:3px 9px;border-radius:999px;background:#1d2948;color:var(--ac)}"
+".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-bottom:14px}"
+".stat{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:10px}"
+".stat small{display:block;color:var(--mut);font-size:11px;text-transform:uppercase}.stat b{font-size:14px}"
+".card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:14px;margin-bottom:14px}"
+".card h2{font-size:15px;margin:0 0 10px;color:var(--ac)}"
+"label{display:block;font-size:12px;color:var(--mut);margin:8px 0 4px}"
+"input,select{width:100%;padding:9px 10px;border-radius:8px;border:1px solid var(--bd);background:#0c1326;color:var(--tx);font-size:14px}"
+".row{display:grid;grid-template-columns:1fr 1fr;gap:10px}"
+".btn{border:0;border-radius:8px;padding:10px 14px;font-weight:600;cursor:pointer;font-size:14px;color:#06101f;background:var(--ac)}"
+".btn.sec{background:#233052;color:var(--tx)}.btn.ok{background:var(--ok)}.btn.err{background:var(--err);color:#fff}"
+".btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}"
+".scan-list{margin-top:8px;display:flex;flex-direction:column;gap:5px;max-height:180px;overflow:auto}"
+".net{display:flex;justify-content:space-between;padding:7px 10px;border-radius:7px;background:#0c1326;border:1px solid var(--bd);cursor:pointer;font-size:13px}"
+".net:hover{border-color:var(--ac)}.chk{display:flex;align-items:center;gap:8px;margin-top:10px}.chk input{width:auto}"
+"#msg,#loginMsg{margin-top:10px;font-size:13px;min-height:18px}"
+".login-box{max-width:360px;margin:60px auto}.hide{display:none}"
+"</style></head><body>"
+"<div id='loginView' class='login-box hide'><div class='card'>"
+"<h2>AiPBX Box Sign In</h2>"
+"<label>Admin Password</label>"
+"<input id='loginPass' type='password' placeholder='Enter password' onkeydown='if(event.key===\"Enter\")doLogin()'>"
+"<div class='btns'><button class='btn ok' style='width:100%' onclick='doLogin()'>Sign In</button></div>"
+"<div id='loginMsg'></div></div></div>"
+"<div id='appView' class='wrap hide'>"
+"<div class='hdr'><h1>AiPBX Box <span id='modeBadge' class='badge'>...</span></h1>"
+"<button class='btn sec' onclick='doLogout()'>Sign Out</button></div>"
+"<div class='grid'>"
+"<div class='stat'><small>Network / IP</small><b id='stIp'>-</b></div>"
+"<div class='stat'><small>SIP Status</small><b id='stSip'>-</b></div>"
+"<div class='stat'><small>Extension</small><b id='stExt'>-</b></div>"
+"<div class='stat'><small>Battery</small><b id='stBat'>-</b></div>"
+"</div>"
+"<div class='card'><h2>Wi-Fi Settings</h2>"
+"<div class='btns' style='margin-top:0'><button class='btn sec' type='button' onclick='scanWifi()'>Scan Networks</button></div>"
+"<div id='scanList' class='scan-list'></div>"
+"<label>Wi-Fi SSID</label><input id='wifi_ssid' placeholder='e.g. OfficeWiFi'>"
+"<label>Wi-Fi Password <span id='wifiPassHint' style='color:#22c55e'></span></label>"
+"<input id='wifi_pass' type='password' placeholder='Leave blank to keep current'>"
+"<label>Hostname (mDNS .local)</label><input id='hostname' placeholder='aipbx-box'>"
+"</div>"
+"<div class='card'><h2>AiPBX SIP Subscriber</h2>"
+"<div class='row'><div><label>SIP Server (IP / Host)</label><input id='sip_server' placeholder='192.168.1.10'></div>"
+"<div><label>SIP Port</label><input id='sip_port' type='number' value='5060'></div></div>"
+"<div class='row'><div><label>Extension (Username)</label><input id='sip_user' placeholder='101'></div>"
+"<div><label>SIP Password <span id='sipPassHint' style='color:#22c55e'></span></label>"
+"<input id='sip_pass' type='password' placeholder='Leave blank to keep current'></div></div>"
+"<div class='row'><div><label>Display Name</label><input id='sip_display_name' placeholder='AiPBX Box'></div>"
+"<div><label>Codec</label><select id='sip_codec'><option value='PCMA'>G.711 A-law (PCMA)</option><option value='PCMU'>G.711 u-law (PCMU)</option></select></div></div>"
+"<label>Speed Dial Extension (short button press when idle)</label><input id='sip_speed_dial' placeholder='e.g. 100'>"
+"<label class='chk'><input id='sip_auto_answer' type='checkbox'> Auto-answer incoming calls</label>"
+"</div>"
+"<div class='card'><h2>Phonebook (Up to 10 Contacts)</h2>"
+"<div id='pbRows'></div>"
+"</div>"
+"<div class='card'><h2>Audio, Display &amp; Security</h2>"
+"<div class='row'><div><label>Speaker Volume (<span id='vSpk'>75</span>%)</label>"
+"<input id='speaker_volume' type='range' min='0' max='100' value='75' oninput='vSpk.textContent=this.value'></div>"
+"<div><label>Microphone Gain (<span id='vMic'>60</span>%)</label>"
+"<input id='mic_gain' type='range' min='0' max='100' value='60' oninput='vMic.textContent=this.value'></div></div>"
+"<div class='row'><div><label>Screen Brightness (<span id='vBrt'>80</span>%)</label>"
+"<input id='screen_brightness' type='range' min='10' max='100' value='80' oninput='vBrt.textContent=this.value'></div>"
+"<div><label>Screen Sleep Timeout (sec, 0=Never)</label>"
+"<input id='screen_timeout_sec' type='number' min='0' max='3600' value='30'></div></div>"
+"<label>Screen Dial Hold Time</label>"
+"<select id='dial_hold_sec'><option value='0'>Instant (Tap)</option><option value='1'>1 Second (Hold)</option><option value='2'>2 Seconds (Hold)</option></select>"
+"<label>Web Admin Password <span style='color:#22c55e'>(set)</span></label>"
+"<input id='web_pass' type='password' placeholder='Leave blank to keep current'>"
+"</div>"
+"<div class='btns'>"
+"<button class='btn ok' onclick='saveCfg(true)'>Save &amp; Reboot</button>"
+"<button class='btn' onclick='saveCfg(false)'>Save Only</button>"
+"<button class='btn sec' onclick='postAct(\"/api/reboot\",\"Rebooting device...\")'>Reboot</button>"
+"<button class='btn err' onclick='factoryReset()'>Factory Reset</button>"
+"</div><div id='msg'></div></div>"
+"<script>"
+"const $=id=>document.getElementById(id);"
+"let pollTimer=null;"
+"function setMsg(t,ok=true){$('msg').style.color=ok?'#22c55e':'#ef4444';$('msg').textContent=t;}"
+"function showLogin(){$('appView').classList.add('hide');$('loginView').classList.remove('hide');if(pollTimer){clearInterval(pollTimer);pollTimer=null;}$('loginPass').focus();}"
+"function showApp(){$('loginView').classList.add('hide');$('appView').classList.remove('hide');}"
+"async function doLogin(){"
+"$('loginMsg').textContent='';"
+"const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:$('loginPass').value})});"
+"if(r.ok){$('loginPass').value='';showApp();await loadCfg();await loadStatus();pollTimer=setInterval(loadStatus,3000);}"
+"else{$('loginMsg').style.color='#ef4444';$('loginMsg').textContent='Invalid password.';}}"
+"async function doLogout(){await fetch('/api/logout',{method:'POST'});showLogin();}"
+"async function loadStatus(){"
+"const r=await fetch('/api/status');if(r.status===401){showLogin();return false;}"
+"const s=await r.json();"
+"$('modeBadge').textContent=s.mode==='ap'?'Hotspot Setup':'Wi-Fi ('+s.rssi+' dBm)';"
+"$('stIp').textContent=s.ip||'-';$('stSip').textContent=s.sip_state;"
+"$('stExt').textContent=s.sip_ext||'-';"
+"$('stBat').textContent=s.battery_pct+'%'+(s.charging?' (Chg)':'');return true;}"
+"async function loadCfg(){"
+"const r=await fetch('/api/config');if(r.status===401){showLogin();return;}"
+"const c=await r.json();"
+"$('wifi_ssid').value=c.wifi_ssid||'';$('hostname').value=c.hostname||'aipbx-box';"
+"$('wifiPassHint').textContent=c.wifi_pass_set?'(saved)':'';"
+"$('sip_server').value=c.sip_server||'';$('sip_port').value=c.sip_port||5060;"
+"$('sip_user').value=c.sip_user||'';$('sip_display_name').value=c.sip_display_name||'';"
+"$('sipPassHint').textContent=c.sip_pass_set?'(saved)':'';"
+"$('sip_codec').value=c.sip_codec||'PCMA';$('sip_speed_dial').value=c.sip_speed_dial||'';"
+"$('sip_auto_answer').checked=!!c.sip_auto_answer;"
+"$('speaker_volume').value=c.speaker_volume;$('vSpk').textContent=c.speaker_volume;"
+"$('mic_gain').value=c.mic_gain;$('vMic').textContent=c.mic_gain;"
+"$('screen_brightness').value=c.screen_brightness||80;$('vBrt').textContent=c.screen_brightness||80;"
+"$('screen_timeout_sec').value=(c.screen_timeout_sec!==undefined)?c.screen_timeout_sec:30;"
+"$('dial_hold_sec').value=(c.dial_hold_sec!==undefined)?String(c.dial_hold_sec):'1';"
+"const pb=c.phonebook||[];let h='';"
+"for(let i=0;i<10;i++){const e=pb[i]||{name:'',number:''};"
+"h+='<div class=row style=margin-bottom:6px><input id=pb_n'+i+' placeholder=\"Name #'+(i+1)+'\" value=\"'+(e.name||'').replace(/\"/g,'&quot;')+'\">';"
+"h+='<input id=pb_e'+i+' placeholder=\"Extension / Number\" value=\"'+(e.number||'').replace(/\"/g,'&quot;')+'\"></div>';}"
+"$('pbRows').innerHTML=h;}"
+"async function scanWifi(){"
+"$('scanList').innerHTML='<div class=net>Scanning...</div>';"
+"try{const r=await fetch('/api/scan');if(r.status===401){showLogin();return;}const list=await r.json();"
+"if(!list.length){$('scanList').innerHTML='<div class=net>No networks found</div>';return;}"
+"$('scanList').innerHTML='';list.forEach(n=>{"
+"const d=document.createElement('div');d.className='net';"
+"d.innerHTML='<span>'+n.ssid+'</span><span>'+n.rssi+' dBm</span>';"
+"d.onclick=()=>{$('wifi_ssid').value=n.ssid;$('wifi_pass').focus();};"
+"$('scanList').appendChild(d);});}catch(e){$('scanList').innerHTML='<div class=net>Scan failed</div>';}}"
+"async function saveCfg(reboot){"
+"const pb=[];for(let i=0;i<10;i++){pb.push({name:($('pb_n'+i)?.value||'').trim(),number:($('pb_e'+i)?.value||'').trim()});}"
+"const body={wifi_ssid:$('wifi_ssid').value.trim(),wifi_pass:$('wifi_pass').value,"
+"hostname:$('hostname').value.trim(),web_pass:$('web_pass').value,"
+"sip_server:$('sip_server').value.trim(),sip_port:parseInt($('sip_port').value||'5060',10),"
+"sip_user:$('sip_user').value.trim(),sip_pass:$('sip_pass').value,"
+"sip_display_name:$('sip_display_name').value.trim(),sip_codec:$('sip_codec').value,"
+"sip_speed_dial:$('sip_speed_dial').value.trim(),sip_auto_answer:$('sip_auto_answer').checked,"
+"speaker_volume:parseInt($('speaker_volume').value,10),mic_gain:parseInt($('mic_gain').value,10),"
+"screen_brightness:parseInt($('screen_brightness').value,10),screen_timeout_sec:parseInt($('screen_timeout_sec').value||'0',10),"
+"dial_hold_sec:parseInt($('dial_hold_sec').value||'1',10),phonebook:pb,reboot:reboot};"
+"const r=await fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});"
+"if(r.status===401){showLogin();return;}"
+"if(r.ok){$('wifi_pass').value='';$('sip_pass').value='';$('web_pass').value='';"
+"setMsg(reboot?'Saved! Rebooting device...':'Settings saved.');if(!reboot)loadCfg();}else{setMsg('Save failed!',false);}}"
+"async function postAct(url,m){const r=await fetch(url,{method:'POST'});if(r.status===401){showLogin();return;}setMsg(m);}"
+"async function factoryReset(){if(confirm('Reset all Wi-Fi and SIP settings to defaults?')){"
+"await postAct('/api/factory-reset','Factory resetting and rebooting...');}}"
+"(async()=>{if(await loadStatus()){showApp();await loadCfg();pollTimer=setInterval(loadStatus,3000);}})();"
+"</script></body></html>";
+
+static void delayed_reboot_task(void *arg)
+{
+    vTaskDelay(pdMS_TO_TICKS(800));
+    esp_restart();
+}
+
+static esp_err_t send_json(httpd_req_t *req, cJSON *root)
+{
+    char *str = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!str) {
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t err = httpd_resp_sendstr(req, str);
+    free(str);
+    return err;
+}
+
+static char *read_req_body(httpd_req_t *req, int max_len)
+{
+    int total = req->content_len;
+    if (total <= 0 || total > max_len) return NULL;
+    char *buf = malloc(total + 1);
+    if (!buf) return NULL;
+    int recvd = 0;
+    while (recvd < total) {
+        int r = httpd_req_recv(req, buf + recvd, total - recvd);
+        if (r <= 0) {
+            free(buf);
+            return NULL;
+        }
+        recvd += r;
+    }
+    buf[total] = '\0';
+    return buf;
+}
+
+static esp_err_t handle_index(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, INDEX_HTML, HTTPD_RESP_USE_STRLEN);
+}
+
+static esp_err_t handle_captive_redirect(httpd_req_t *req)
+{
+    httpd_resp_set_status(req, "302 Found");
+    httpd_resp_set_hdr(req, "Location", "http://192.168.4.1/");
+    return httpd_resp_send(req, NULL, 0);
+}
+
+static esp_err_t handle_api_login(httpd_req_t *req)
+{
+    char *buf = read_req_body(req, 512);
+    if (!buf) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid request");
+        return ESP_FAIL;
+    }
+    cJSON *root = cJSON_Parse(buf);
+    free(buf);
+    if (!root) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON");
+        return ESP_FAIL;
+    }
+
+    cJSON *pw = cJSON_GetObjectItem(root, "password");
+    app_config_t cfg;
+    app_config_get(&cfg);
+
+    bool ok = (cJSON_IsString(pw) && pw->valuestring && const_time_eq(pw->valuestring, cfg.web_pass));
+    cJSON_Delete(root);
+
+    if (!ok) {
+        httpd_resp_set_status(req, "401 Unauthorized");
+        httpd_resp_set_type(req, "application/json");
+        return httpd_resp_sendstr(req, "{\"ok\":false}");
+    }
+
+    rotate_session_token();
+    char cookie_hdr[128];
+    snprintf(cookie_hdr, sizeof(cookie_hdr),
+             "aipbx_sid=%s; HttpOnly; SameSite=Strict; Path=/", s_session_token);
+    httpd_resp_set_hdr(req, "Set-Cookie", cookie_hdr);
+
+    cJSON *resp = cJSON_CreateObject();
+    cJSON_AddBoolToObject(resp, "ok", true);
+    return send_json(req, resp);
+}
+
+static esp_err_t handle_api_logout(httpd_req_t *req)
+{
+    s_session_token[0] = '\0';
+    httpd_resp_set_hdr(req, "Set-Cookie", "aipbx_sid=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0");
+    cJSON *resp = cJSON_CreateObject();
+    cJSON_AddBoolToObject(resp, "ok", true);
+    return send_json(req, resp);
+}
+
+static esp_err_t handle_api_status(httpd_req_t *req)
+{
+    if (require_auth(req) != ESP_OK) return ESP_OK;
+
+    app_state_t st;
+    app_state_get(&st);
+
+    const char *sip_str = "Not Configured";
+    if (st.sip_state == SIP_STATE_REGISTERING) sip_str = "Registering";
+    else if (st.sip_state == SIP_STATE_REGISTERED) sip_str = "Registered";
+    else if (st.sip_state == SIP_STATE_REG_FAILED) sip_str = "Auth/Reg Error";
+
+    uint8_t mac[6];
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    char mac_str[18];
+    snprintf(mac_str, sizeof(mac_str), "%02X:%02X:%02X:%02X:%02X:%02X",
+             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "mode", wifi_manager_is_ap_mode() ? "ap" : "sta");
+    cJSON_AddStringToObject(root, "ssid", wifi_manager_is_ap_mode() ? st.ap_ssid : st.sta_ssid);
+    cJSON_AddStringToObject(root, "ip", st.ip_addr);
+    cJSON_AddNumberToObject(root, "rssi", st.wifi_rssi);
+    cJSON_AddStringToObject(root, "sip_state", sip_str);
+    cJSON_AddStringToObject(root, "sip_ext", st.sip_ext);
+    cJSON_AddNumberToObject(root, "battery_mv", st.battery_mv);
+    cJSON_AddNumberToObject(root, "battery_pct", st.battery_pct);
+    cJSON_AddBoolToObject(root, "charging", st.is_charging);
+    cJSON_AddStringToObject(root, "mac", mac_str);
+    return send_json(req, root);
+}
+
+static esp_err_t handle_api_config_get(httpd_req_t *req)
+{
+    if (require_auth(req) != ESP_OK) return ESP_OK;
+
+    app_config_t cfg;
+    app_config_get(&cfg);
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "wifi_ssid", cfg.wifi_ssid);
+    cJSON_AddBoolToObject(root, "wifi_pass_set", cfg.wifi_pass[0] != '\0');
+    cJSON_AddStringToObject(root, "hostname", cfg.hostname);
+    cJSON_AddStringToObject(root, "sip_server", cfg.sip_server);
+    cJSON_AddNumberToObject(root, "sip_port", cfg.sip_port);
+    cJSON_AddStringToObject(root, "sip_user", cfg.sip_user);
+    cJSON_AddBoolToObject(root, "sip_pass_set", cfg.sip_pass[0] != '\0');
+    cJSON_AddStringToObject(root, "sip_display_name", cfg.sip_display_name);
+    cJSON_AddStringToObject(root, "sip_codec", cfg.sip_codec);
+    cJSON_AddStringToObject(root, "sip_speed_dial", cfg.sip_speed_dial);
+    cJSON_AddBoolToObject(root, "sip_auto_answer", cfg.sip_auto_answer);
+    cJSON_AddNumberToObject(root, "speaker_volume", cfg.speaker_volume);
+    cJSON_AddNumberToObject(root, "mic_gain", cfg.mic_gain);
+    cJSON_AddNumberToObject(root, "screen_brightness", cfg.screen_brightness);
+    cJSON_AddNumberToObject(root, "screen_timeout_sec", cfg.screen_timeout_sec);
+    cJSON_AddNumberToObject(root, "dial_hold_sec", cfg.dial_hold_sec);
+
+    cJSON *pb = cJSON_CreateArray();
+    for (int i = 0; i < PHONEBOOK_MAX_ENTRIES; i++) {
+        cJSON *entry = cJSON_CreateObject();
+        cJSON_AddStringToObject(entry, "name", cfg.phonebook[i].name);
+        cJSON_AddStringToObject(entry, "number", cfg.phonebook[i].number);
+        cJSON_AddItemToArray(pb, entry);
+    }
+    cJSON_AddItemToObject(root, "phonebook", pb);
+    return send_json(req, root);
+}
+
+static void copy_json_str(cJSON *root, const char *key, char *dst, size_t dst_len, bool keep_if_empty)
+{
+    cJSON *item = cJSON_GetObjectItem(root, key);
+    if (!cJSON_IsString(item) || !item->valuestring) return;
+    if (keep_if_empty && item->valuestring[0] == '\0') return;
+    strncpy(dst, item->valuestring, dst_len - 1);
+    dst[dst_len - 1] = '\0';
+}
+
+static esp_err_t handle_api_config_post(httpd_req_t *req)
+{
+    if (require_auth(req) != ESP_OK) return ESP_OK;
+
+    char *buf = read_req_body(req, 4096);
+    if (!buf) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid body");
+        return ESP_FAIL;
+    }
+
+    cJSON *root = cJSON_Parse(buf);
+    free(buf);
+    if (!root) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON");
+        return ESP_FAIL;
+    }
+
+    app_config_t cfg;
+    app_config_get(&cfg);
+
+    copy_json_str(root, "wifi_ssid", cfg.wifi_ssid, sizeof(cfg.wifi_ssid), false);
+    copy_json_str(root, "wifi_pass", cfg.wifi_pass, sizeof(cfg.wifi_pass), true);
+    copy_json_str(root, "hostname", cfg.hostname, sizeof(cfg.hostname), true);
+    copy_json_str(root, "web_pass", cfg.web_pass, sizeof(cfg.web_pass), true);
+
+    copy_json_str(root, "sip_server", cfg.sip_server, sizeof(cfg.sip_server), false);
+    copy_json_str(root, "sip_user", cfg.sip_user, sizeof(cfg.sip_user), false);
+    copy_json_str(root, "sip_pass", cfg.sip_pass, sizeof(cfg.sip_pass), true);
+    copy_json_str(root, "sip_display_name", cfg.sip_display_name, sizeof(cfg.sip_display_name), false);
+    copy_json_str(root, "sip_codec", cfg.sip_codec, sizeof(cfg.sip_codec), true);
+    copy_json_str(root, "sip_speed_dial", cfg.sip_speed_dial, sizeof(cfg.sip_speed_dial), false);
+
+    cJSON *it = cJSON_GetObjectItem(root, "sip_port");
+    if (cJSON_IsNumber(it) && it->valueint > 0 && it->valueint <= 65535) {
+        cfg.sip_port = (uint16_t)it->valueint;
+    }
+    it = cJSON_GetObjectItem(root, "sip_auto_answer");
+    if (cJSON_IsBool(it)) {
+        cfg.sip_auto_answer = cJSON_IsTrue(it);
+    }
+    it = cJSON_GetObjectItem(root, "speaker_volume");
+    if (cJSON_IsNumber(it) && it->valueint >= 0 && it->valueint <= 100) {
+        cfg.speaker_volume = (uint8_t)it->valueint;
+    }
+    it = cJSON_GetObjectItem(root, "mic_gain");
+    if (cJSON_IsNumber(it) && it->valueint >= 0 && it->valueint <= 100) {
+        cfg.mic_gain = (uint8_t)it->valueint;
+    }
+    it = cJSON_GetObjectItem(root, "screen_brightness");
+    if (cJSON_IsNumber(it) && it->valueint >= 10 && it->valueint <= 100) {
+        cfg.screen_brightness = (uint8_t)it->valueint;
+    }
+    it = cJSON_GetObjectItem(root, "screen_timeout_sec");
+    if (cJSON_IsNumber(it) && it->valueint >= 0 && it->valueint <= 3600) {
+        cfg.screen_timeout_sec = (uint16_t)it->valueint;
+    }
+    it = cJSON_GetObjectItem(root, "dial_hold_sec");
+    if (cJSON_IsNumber(it) && it->valueint >= 0 && it->valueint <= 2) {
+        cfg.dial_hold_sec = (uint8_t)it->valueint;
+    }
+
+    cJSON *pb = cJSON_GetObjectItem(root, "phonebook");
+    if (cJSON_IsArray(pb)) {
+        memset(cfg.phonebook, 0, sizeof(cfg.phonebook));
+        int n = cJSON_GetArraySize(pb);
+        if (n > PHONEBOOK_MAX_ENTRIES) n = PHONEBOOK_MAX_ENTRIES;
+        for (int i = 0; i < n; i++) {
+            cJSON *item = cJSON_GetArrayItem(pb, i);
+            if (!cJSON_IsObject(item)) continue;
+            copy_json_str(item, "name", cfg.phonebook[i].name, sizeof(cfg.phonebook[i].name), false);
+            copy_json_str(item, "number", cfg.phonebook[i].number, sizeof(cfg.phonebook[i].number), false);
+        }
+    }
+
+    bool do_reboot = cJSON_IsTrue(cJSON_GetObjectItem(root, "reboot"));
+    cJSON_Delete(root);
+
+    esp_err_t err = app_config_save(&cfg);
+    if (err != ESP_OK) {
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+
+    // Push live volume & brightness to state so UI & audio update immediately
+    static app_state_t s_web_st;
+    app_state_get(&s_web_st);
+    app_state_set_settings(cfg.speaker_volume, cfg.screen_brightness, s_web_st.settings_sel);
+
+    cJSON *resp = cJSON_CreateObject();
+    cJSON_AddBoolToObject(resp, "ok", true);
+    cJSON_AddBoolToObject(resp, "rebooting", do_reboot);
+    esp_err_t res = send_json(req, resp);
+
+    if (do_reboot) {
+        xTaskCreate(delayed_reboot_task, "reboot_task", 2048, NULL, 5, NULL);
+    }
+    return res;
+}
+
+static esp_err_t handle_api_scan(httpd_req_t *req)
+{
+    if (require_auth(req) != ESP_OK) return ESP_OK;
+
+    wifi_scan_item_t items[15];
+    int count = wifi_manager_scan(items, 15);
+
+    cJSON *arr = cJSON_CreateArray();
+    for (int i = 0; i < count; i++) {
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddStringToObject(o, "ssid", items[i].ssid);
+        cJSON_AddNumberToObject(o, "rssi", items[i].rssi);
+        cJSON_AddNumberToObject(o, "auth", items[i].authmode);
+        cJSON_AddItemToArray(arr, o);
+    }
+    return send_json(req, arr);
+}
+
+static esp_err_t handle_api_reboot(httpd_req_t *req)
+{
+    if (require_auth(req) != ESP_OK) return ESP_OK;
+
+    cJSON *resp = cJSON_CreateObject();
+    cJSON_AddBoolToObject(resp, "ok", true);
+    esp_err_t res = send_json(req, resp);
+    xTaskCreate(delayed_reboot_task, "reboot_task", 2048, NULL, 5, NULL);
+    return res;
+}
+
+static esp_err_t handle_api_factory_reset(httpd_req_t *req)
+{
+    if (require_auth(req) != ESP_OK) return ESP_OK;
+
+    app_config_factory_reset();
+    cJSON *resp = cJSON_CreateObject();
+    cJSON_AddBoolToObject(resp, "ok", true);
+    esp_err_t res = send_json(req, resp);
+    xTaskCreate(delayed_reboot_task, "reboot_task", 2048, NULL, 5, NULL);
+    return res;
+}
+
+esp_err_t web_portal_start(void)
+{
+    if (s_server) return ESP_OK;
+
+    httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+    cfg.max_uri_handlers = 20;
+    cfg.stack_size = 6144;
+    cfg.lru_purge_enable = true;
+
+    esp_err_t err = httpd_start(&s_server, &cfg);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "httpd_start failed: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    const httpd_uri_t uris[] = {
+        { .uri = "/",                   .method = HTTP_GET,  .handler = handle_index },
+        { .uri = "/api/login",          .method = HTTP_POST, .handler = handle_api_login },
+        { .uri = "/api/logout",         .method = HTTP_POST, .handler = handle_api_logout },
+        { .uri = "/api/status",         .method = HTTP_GET,  .handler = handle_api_status },
+        { .uri = "/api/config",         .method = HTTP_GET,  .handler = handle_api_config_get },
+        { .uri = "/api/config",         .method = HTTP_POST, .handler = handle_api_config_post },
+        { .uri = "/api/scan",           .method = HTTP_GET,  .handler = handle_api_scan },
+        { .uri = "/api/reboot",         .method = HTTP_POST, .handler = handle_api_reboot },
+        { .uri = "/api/factory-reset",  .method = HTTP_POST, .handler = handle_api_factory_reset },
+        // Captive portal probe endpoints
+        { .uri = "/generate_204",       .method = HTTP_GET,  .handler = handle_captive_redirect },
+        { .uri = "/hotspot-detect.html",.method = HTTP_GET,  .handler = handle_captive_redirect },
+        { .uri = "/connecttest.txt",    .method = HTTP_GET,  .handler = handle_captive_redirect },
+        { .uri = "/ncsi.txt",           .method = HTTP_GET,  .handler = handle_captive_redirect },
+        { .uri = "/fwlink",             .method = HTTP_GET,  .handler = handle_captive_redirect },
+    };
+
+    for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
+        httpd_register_uri_handler(s_server, &uris[i]);
+    }
+
+    ESP_LOGI(TAG, "Unified Web Portal started on HTTP port 80 (auth enabled)");
+    return ESP_OK;
+}
+
+void web_portal_stop(void)
+{
+    if (s_server) {
+        httpd_stop(s_server);
+        s_server = NULL;
+    }
+}
