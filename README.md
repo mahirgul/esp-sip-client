@@ -6,6 +6,11 @@ Turns an inexpensive circular ESP32-S3 voice box into a full-duplex Asterisk / F
 
 ![ESP-SIP-Client Hero](docs/hero.jpg)
 
+> [!WARNING]
+> **Experimental Project — Use at Your Own Risk**
+>
+> This firmware is an **experimental prototype / proof-of-concept** created for testing and educational purposes. It is provided **"AS IS"**, without warranty of any kind. Flashing custom firmware onto your hardware, modifying device configurations, or connecting it to any VoIP/PBX network is **entirely at your own risk and responsibility**. The author assumes no liability for bricked devices, hardware damage, security issues, or any other loss. Always back up your device's original flash memory (`esptool read-flash 0x0 ALL backup.bin`) before flashing.
+
 ## Features
 
 - **Standard RFC 3261 SIP/UDP + RTP (G.711 PCMA / PCMU)**
