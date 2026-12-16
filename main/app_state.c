@@ -232,12 +232,13 @@ void app_state_nav_item(int delta, int phonebook_valid_count)
     notify();
 }
 
-void app_state_set_settings(uint8_t volume, uint8_t brightness, uint8_t settings_sel)
+void app_state_set_settings(uint8_t volume, uint8_t brightness, uint8_t settings_sel, bool auto_answer)
 {
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     s_state.volume = volume;
     s_state.brightness = brightness;
     s_state.settings_sel = settings_sel;
+    s_state.auto_answer = auto_answer;
     xSemaphoreGive(s_mutex);
     notify();
 }

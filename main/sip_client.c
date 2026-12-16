@@ -872,6 +872,11 @@ static void handle_sip_packet(const char *msg)
         ESP_LOGI(TAG, "Incoming call from %s (RTP %s:%u PT=%u)",
                  s_dlg.peer_display, s_dlg.remote_rtp_ip, s_dlg.remote_rtp_port, s_dlg.payload_type);
 
+        // Refresh auto-answer flag live from NVS config so Save Only / Settings screen work immediately
+        static app_config_t s_inv_cfg;
+        app_config_get(&s_inv_cfg);
+        s_cfg.sip_auto_answer = s_inv_cfg.sip_auto_answer;
+
         if (s_cfg.sip_auto_answer) {
             answer_incoming_call();
         } else {

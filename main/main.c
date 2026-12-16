@@ -102,7 +102,8 @@ static void adjust_volume(int delta)
     s_btn_cfg.speaker_volume = (uint8_t)v;
     audio_hal_set_volume(s_btn_cfg.speaker_volume);
     app_config_save(&s_btn_cfg);
-    app_state_set_settings(s_btn_cfg.speaker_volume, s_btn_cfg.screen_brightness, s_btn_st.settings_sel);
+    app_state_set_settings(s_btn_cfg.speaker_volume, s_btn_cfg.screen_brightness,
+                           s_btn_st.settings_sel, s_btn_cfg.sip_auto_answer);
     ESP_LOGI(TAG, "Volume set to %u%%", s_btn_cfg.speaker_volume);
 }
 
@@ -115,8 +116,19 @@ static void adjust_brightness(int delta)
     s_btn_cfg.screen_brightness = (uint8_t)b;
     ui_display_set_brightness(s_btn_cfg.screen_brightness);
     app_config_save(&s_btn_cfg);
-    app_state_set_settings(s_btn_cfg.speaker_volume, s_btn_cfg.screen_brightness, s_btn_st.settings_sel);
+    app_state_set_settings(s_btn_cfg.speaker_volume, s_btn_cfg.screen_brightness,
+                           s_btn_st.settings_sel, s_btn_cfg.sip_auto_answer);
     ESP_LOGI(TAG, "Brightness set to %u%%", s_btn_cfg.screen_brightness);
+}
+
+static void toggle_auto_answer(void)
+{
+    app_config_get(&s_btn_cfg);
+    s_btn_cfg.sip_auto_answer = !s_btn_cfg.sip_auto_answer;
+    app_config_save(&s_btn_cfg);
+    app_state_set_settings(s_btn_cfg.speaker_volume, s_btn_cfg.screen_brightness,
+                           s_btn_st.settings_sel, s_btn_cfg.sip_auto_answer);
+    ESP_LOGI(TAG, "Auto-answer set to %s", s_btn_cfg.sip_auto_answer ? "ON" : "OFF");
 }
 
 static void on_hold_progress(uint8_t pct)
@@ -184,7 +196,8 @@ static void on_drag(bool is_horizontal, int delta, bool finished)
             if (finished && abs(delta) >= 30) {
                 int step = (delta > 0) ? +10 : -10;
                 if (s_btn_st.settings_sel == 0) adjust_volume(step);
-                else adjust_brightness(step);
+                else if (s_btn_st.settings_sel == 1) adjust_brightness(step);
+                else toggle_auto_answer();
             }
             return;
         }
@@ -279,8 +292,9 @@ static void on_button_event(board_btn_event_t ev)
         }
 
         if (s_btn_st.ui_page == UI_PAGE_SETTINGS) {
-            uint8_t next_sel = (s_btn_st.settings_sel == 0) ? 1 : 0;
-            app_state_set_settings(s_btn_st.volume, s_btn_st.brightness, next_sel);
+            uint8_t next_sel = (uint8_t)((s_btn_st.settings_sel + 1) % 3);
+            app_state_set_settings(s_btn_st.volume, s_btn_st.brightness,
+                                   next_sel, s_btn_st.auto_answer);
             return;
         }
 
@@ -409,7 +423,7 @@ void app_main(void)
 
     s_last_activity_us = esp_timer_get_time();
     app_state_set_observer(on_state_changed);
-    app_state_set_settings(cfg.speaker_volume, cfg.screen_brightness, 0);
+    app_state_set_settings(cfg.speaker_volume, cfg.screen_brightness, 0, cfg.sip_auto_answer);
 
     uint16_t mv = 0;
     uint8_t pct = 0;

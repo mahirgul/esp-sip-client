@@ -467,17 +467,22 @@ static void render_idle_page_content(uint16_t *dst, const app_state_t *st, ui_pa
         }
         fb_page_dots(UI_PAGE_PHONEBOOK, purple, dim);
     } else if (page == UI_PAGE_SETTINGS) {
-        fb_text_centered(32, "SETTINGS", 2, cyan);
+        fb_text_centered(26, "SETTINGS", 2, cyan);
 
-        char vline[24], bline[24];
+        char vline[24], bline[24], aline[24];
         snprintf(vline, sizeof(vline), "%sVOL  %u%%", (st->settings_sel == 0) ? "> " : "  ", st->volume);
         snprintf(bline, sizeof(bline), "%sBRT  %u%%", (st->settings_sel == 1) ? "> " : "  ", st->brightness);
+        snprintf(aline, sizeof(aline), "%sAUTO %s", (st->settings_sel == 2) ? "> " : "  ",
+                 st->auto_answer ? "ON" : "OFF");
 
-        fb_text_centered(68, vline, 2, (st->settings_sel == 0) ? amber : muted);
-        fb_bar(50, 90, 140, 10, st->volume, (st->settings_sel == 0) ? amber : dim, rgb565(30, 38, 56));
+        fb_text_centered(54, vline, 2, (st->settings_sel == 0) ? amber : muted);
+        fb_bar(50, 74, 140, 8, st->volume, (st->settings_sel == 0) ? amber : dim, rgb565(30, 38, 56));
 
-        fb_text_centered(116, bline, 2, (st->settings_sel == 1) ? green : muted);
-        fb_bar(50, 138, 140, 10, st->brightness, (st->settings_sel == 1) ? green : dim, rgb565(30, 38, 56));
+        fb_text_centered(92, bline, 2, (st->settings_sel == 1) ? green : muted);
+        fb_bar(50, 112, 140, 8, st->brightness, (st->settings_sel == 1) ? green : dim, rgb565(30, 38, 56));
+
+        fb_text_centered(132, aline, 2,
+                         (st->settings_sel == 2) ? (st->auto_answer ? green : amber) : muted);
 
         fb_text_centered(166, "TAP:SWITCH", 1, muted);
         fb_text_centered(182, "< > ADJUST", 2, white);

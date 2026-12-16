@@ -75,7 +75,8 @@ typedef struct {
     // Live audio / display settings
     uint8_t volume;
     uint8_t brightness;
-    uint8_t settings_sel; // 0 = Volume, 1 = Brightness
+    uint8_t settings_sel; // 0 = Volume, 1 = Brightness, 2 = Auto-Answer
+    bool auto_answer;
     bool screen_asleep;
     uint8_t hold_pct;     // 0 = idle, 1..100 = hold-to-dial ring gauge progress
 } app_state_t;
@@ -96,7 +97,7 @@ void app_state_add_recent(const char *number, bool is_outgoing);
 void app_state_clear_recents(void);
 void app_state_nav_page(int delta);
 void app_state_nav_item(int delta, int phonebook_valid_count);
-void app_state_set_settings(uint8_t volume, uint8_t brightness, uint8_t settings_sel);
+void app_state_set_settings(uint8_t volume, uint8_t brightness, uint8_t settings_sel, bool auto_answer);
 void app_state_set_screen_asleep(bool asleep);
 void app_state_set_hold_pct(uint8_t pct);
 void app_state_set_muted(bool muted);

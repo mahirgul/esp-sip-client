@@ -510,10 +510,11 @@ static esp_err_t handle_api_config_post(httpd_req_t *req)
         return ESP_FAIL;
     }
 
-    // Push live volume & brightness to state so UI & audio update immediately
+    // Push live volume, brightness & auto-answer to state so UI & audio update immediately
     static app_state_t s_web_st;
     app_state_get(&s_web_st);
-    app_state_set_settings(cfg.speaker_volume, cfg.screen_brightness, s_web_st.settings_sel);
+    app_state_set_settings(cfg.speaker_volume, cfg.screen_brightness,
+                           s_web_st.settings_sel, cfg.sip_auto_answer);
 
     cJSON *resp = cJSON_CreateObject();
     cJSON_AddBoolToObject(resp, "ok", true);
