@@ -137,7 +137,7 @@ static const char INDEX_HTML[] =
 "<label>Codec</label><select id='sip_codec'><option value='PCMA'>G.711 A-law (PCMA)</option><option value='PCMU'>G.711 u-law (PCMU)</option></select>"
 "</div>"
 "<div id='box-wss' class='hide'>"
-"<label>Cloud Bridge WSS URL</label><input id='wss_url' placeholder='wss://pbx.example.com/ws/esp'>"
+"<label>Cloud Bridge WSS URL</label><input id='wss_url' placeholder='wss://pbx.example.com/api/plugins/esp-wss-bridge/ws'>"
 "<label>Device Auth Token <span id='wssTokHint' style='color:#16a34a'></span></label>"
 "<input id='wss_token' type='password' placeholder='Leave blank to keep current'>"
 "<label class='chk'><input id='wss_insecure' type='checkbox'> Skip TLS certificate check (self-signed)</label>"

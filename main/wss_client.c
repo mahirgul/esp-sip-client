@@ -9,6 +9,9 @@
 #include "esp_crt_bundle.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_transport.h"
+#include "esp_transport_ssl.h"
+#include "esp_transport_ws.h"
 #include "esp_websocket_client.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -17,7 +20,10 @@
 #define TAG "wss_client"
 
 static esp_websocket_client_handle_t s_ws = NULL;
+static esp_transport_handle_t s_ssl_transport = NULL;
+static esp_transport_handle_t s_ws_transport = NULL;
 static SemaphoreHandle_t s_lock = NULL;
+static const char *s_alpn_protos[] = {"http/1.1", NULL};
 static TaskHandle_t s_housekeeping_task = NULL;
 static TaskHandle_t s_audio_tx_task = NULL;
 
@@ -315,11 +321,49 @@ esp_err_t wss_client_start(void)
     };
 
     if (strncmp(s_cfg.wss_url, "wss://", 6) == 0) {
-        if (s_cfg.wss_insecure) {
-            ws_cfg.skip_cert_common_name_check = true;
-        } else {
-            ws_cfg.crt_bundle_attach = esp_crt_bundle_attach;
+        // Build custom SSL+WS transport so we advertise TLS ALPN "http/1.1"
+        // (required by Nginx stream multiplexers sharing port 443 with TURNS/coturn)
+        s_ssl_transport = esp_transport_ssl_init();
+        if (!s_ssl_transport) {
+            ESP_LOGE(TAG, "Failed to init SSL transport");
+            app_state_set_sip(SIP_STATE_REG_FAILED, s_ext_label, "SSL Init Fail");
+            return ESP_FAIL;
         }
+        esp_transport_set_default_port(s_ssl_transport, 443);
+        esp_transport_ssl_set_alpn_protocol(s_ssl_transport, s_alpn_protos);
+        esp_transport_keep_alive_t ka = {
+            .keep_alive_enable = true,
+            .keep_alive_idle = 15,
+            .keep_alive_interval = 5,
+            .keep_alive_count = 3,
+        };
+        esp_transport_ssl_set_keep_alive(s_ssl_transport, &ka);
+        if (s_cfg.wss_insecure) {
+            esp_transport_ssl_skip_common_name_check(s_ssl_transport);
+        } else {
+            esp_transport_ssl_crt_bundle_attach(s_ssl_transport, esp_crt_bundle_attach);
+        }
+
+        s_ws_transport = esp_transport_ws_init(s_ssl_transport);
+        if (!s_ws_transport) {
+            esp_transport_destroy(s_ssl_transport);
+            s_ssl_transport = NULL;
+            ESP_LOGE(TAG, "Failed to init WS transport");
+            app_state_set_sip(SIP_STATE_REG_FAILED, s_ext_label, "WS Init Fail");
+            return ESP_FAIL;
+        }
+        esp_transport_set_default_port(s_ws_transport, 443);
+
+        // Extract path from wss://host[:port]/path
+        const char *path = strchr(s_cfg.wss_url + 6, '/');
+        if (!path || !path[0]) path = "/";
+        esp_transport_ws_config_t ws_tcfg = {
+            .ws_path = path,
+            .headers = s_auth_header,
+            .propagate_control_frames = true,
+        };
+        esp_transport_ws_set_config(s_ws_transport, &ws_tcfg);
+        ws_cfg.ext_transport = s_ws_transport;
     }
 
     s_ws = esp_websocket_client_init(&ws_cfg);
@@ -360,6 +404,14 @@ void wss_client_stop(void)
         esp_websocket_client_stop(s_ws);
         esp_websocket_client_destroy(s_ws);
         s_ws = NULL;
+    }
+    if (s_ws_transport) {
+        esp_transport_destroy(s_ws_transport);
+        s_ws_transport = NULL;
+    }
+    if (s_ssl_transport) {
+        esp_transport_destroy(s_ssl_transport);
+        s_ssl_transport = NULL;
     }
     s_connected = false;
     s_registered = false;
