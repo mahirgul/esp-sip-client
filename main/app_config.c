@@ -1,5 +1,6 @@
 #include "app_config.h"
 
+#include <stdio.h>
 #include <string.h>
 #include "esp_log.h"
 #include "nvs.h"
@@ -95,6 +96,23 @@ esp_err_t app_config_init(void)
         uint8_t winsec = 0;
         if (nvs_get_u8(h, "wss_insec", &winsec) == ESP_OK) {
             s_cfg.wss_insecure = (winsec != 0);
+        }
+        // Migrate legacy plugin slug /api/plugins/esp-wss-bridge/ws -> /api/plugins/wss-voice-bridge/ws
+        char *legacy = strstr(s_cfg.wss_url, "/api/plugins/esp-wss-bridge/ws");
+        if (legacy) {
+            size_t prefix_len = (size_t)(legacy - s_cfg.wss_url);
+            char migrated[sizeof(s_cfg.wss_url)];
+            snprintf(migrated, sizeof(migrated), "%.*s/api/plugins/wss-voice-bridge/ws",
+                     (int)prefix_len, s_cfg.wss_url);
+            strncpy(s_cfg.wss_url, migrated, sizeof(s_cfg.wss_url) - 1);
+            s_cfg.wss_url[sizeof(s_cfg.wss_url) - 1] = '\0';
+            nvs_handle_t hw;
+            if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &hw) == ESP_OK) {
+                nvs_set_str(hw, "wss_url", s_cfg.wss_url);
+                nvs_commit(hw);
+                nvs_close(hw);
+            }
+            ESP_LOGI(TAG, "Migrated WSS URL -> %s", s_cfg.wss_url);
         }
 
         read_str(h, "sip_srv", s_cfg.sip_server, sizeof(s_cfg.sip_server));
