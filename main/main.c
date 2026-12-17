@@ -3,6 +3,7 @@
 #include "audio_hal.h"
 #include "board_bsp.h"
 #include "sip_client.h"
+#include "wss_client.h"
 #include "ui_display.h"
 #include "web_portal.h"
 #include "wifi_manager.h"
@@ -20,6 +21,64 @@
 static app_config_t s_btn_cfg;
 static app_state_t s_btn_st;
 static volatile int64_t s_last_activity_us = 0;
+static uint8_t s_conn_mode = CONN_MODE_SIP;
+
+static esp_err_t voip_start(void)
+{
+    static app_config_t c;
+    app_config_get(&c);
+    s_conn_mode = c.conn_mode;
+    return (s_conn_mode == CONN_MODE_WSS) ? wss_client_start() : sip_client_start();
+}
+
+static void voip_stop(void)
+{
+    if (s_conn_mode == CONN_MODE_WSS) wss_client_stop();
+    else sip_client_stop();
+}
+
+static void voip_dial(const char *num)
+{
+    if (s_conn_mode == CONN_MODE_WSS) wss_client_dial(num);
+    else sip_client_dial(num);
+}
+
+static void voip_button_action(void)
+{
+    if (s_conn_mode == CONN_MODE_WSS) {
+        static app_state_t st;
+        app_state_get(&st);
+        if (st.call_state == CALL_STATE_RINGING_IN) {
+            wss_client_answer();
+        } else if (st.call_state == CALL_STATE_IN_CALL || st.call_state == CALL_STATE_CALLING_OUT) {
+            wss_client_hangup();
+        } else {
+            static app_config_t c;
+            app_config_get(&c);
+            if (c.sip_speed_dial[0]) wss_client_dial(c.sip_speed_dial);
+        }
+    } else {
+        sip_client_button_action();
+    }
+}
+
+static void voip_reject_incoming(void)
+{
+    if (s_conn_mode == CONN_MODE_WSS) wss_client_hangup();
+    else sip_client_reject_incoming();
+}
+
+static void voip_toggle_mute(void)
+{
+    if (s_conn_mode == CONN_MODE_WSS) wss_client_toggle_mute();
+    else sip_client_toggle_mute();
+}
+
+static void voip_get_audio_levels(uint8_t *mic, uint8_t *spk)
+{
+    if (s_conn_mode == CONN_MODE_WSS) wss_client_get_audio_levels(mic, spk);
+    else sip_client_get_audio_levels(mic, spk);
+}
 
 static void init_ntp_clock(void)
 {
@@ -169,7 +228,7 @@ static void on_drag(bool is_horizontal, int delta, bool finished)
             if (!is_horizontal) {
                 adjust_volume((delta < 0) ? +10 : -10);
             } else {
-                sip_client_toggle_mute();
+                voip_toggle_mute();
             }
         }
         return;
@@ -223,7 +282,7 @@ static void on_button_event(board_btn_event_t ev)
     if (ev == BTN_EVENT_LONG_PRESS_5S) {
         ESP_LOGW(TAG, "Long press -> switching to AP Setup Mode");
         wake_screen();
-        sip_client_stop();
+        voip_stop();
         wifi_manager_enter_ap_setup();
         return;
     }
@@ -244,7 +303,7 @@ static void on_button_event(board_btn_event_t ev)
         if (s_btn_st.ui_page == UI_PAGE_RECENTS && s_btn_st.recent_count > 0) {
             int idx = s_btn_st.recent_idx;
             if (idx < 0 || idx >= s_btn_st.recent_count) idx = 0;
-            sip_client_dial(s_btn_st.recents[idx].number);
+            voip_dial(s_btn_st.recents[idx].number);
         } else if (s_btn_st.ui_page == UI_PAGE_PHONEBOOK) {
             app_config_get(&s_btn_cfg);
             int valid[PHONEBOOK_MAX_ENTRIES];
@@ -255,10 +314,10 @@ static void on_button_event(board_btn_event_t ev)
             if (vcnt > 0) {
                 int idx = s_btn_st.phonebook_idx;
                 if (idx < 0 || idx >= vcnt) idx = 0;
-                sip_client_dial(s_btn_cfg.phonebook[valid[idx]].number);
+                voip_dial(s_btn_cfg.phonebook[valid[idx]].number);
             }
         } else if (s_btn_st.ui_page == UI_PAGE_INFO || s_btn_st.ui_page == UI_PAGE_CLOCK) {
-            sip_client_button_action();
+            voip_button_action();
         }
         return;
     }
@@ -270,24 +329,24 @@ static void on_button_event(board_btn_event_t ev)
                 int tx = 120, ty = 120;
                 board_get_last_tap_xy(&tx, &ty);
                 if (tx < 120 && ty >= 115) {
-                    sip_client_reject_incoming();
+                    voip_reject_incoming();
                     return;
                 }
             }
-            sip_client_button_action();
+            voip_button_action();
             return;
         }
         // In call: physical left button toggles Mute, screen tap hangs up!
         if (s_btn_st.call_state == CALL_STATE_IN_CALL) {
             if (ev == BTN_EVENT_PHYS_SHORT) {
-                sip_client_toggle_mute();
+                voip_toggle_mute();
             } else {
-                sip_client_button_action();
+                voip_button_action();
             }
             return;
         }
         if (s_btn_st.call_state == CALL_STATE_CALLING_OUT) {
-            sip_client_button_action();
+            voip_button_action();
             return;
         }
 
@@ -305,7 +364,7 @@ static void on_button_event(board_btn_event_t ev)
         if (s_btn_st.ui_page == UI_PAGE_RECENTS && s_btn_st.recent_count > 0) {
             int idx = s_btn_st.recent_idx;
             if (idx < 0 || idx >= s_btn_st.recent_count) idx = 0;
-            sip_client_dial(s_btn_st.recents[idx].number);
+            voip_dial(s_btn_st.recents[idx].number);
         } else if (s_btn_st.ui_page == UI_PAGE_PHONEBOOK) {
             int valid[PHONEBOOK_MAX_ENTRIES];
             int vcnt = 0;
@@ -315,10 +374,10 @@ static void on_button_event(board_btn_event_t ev)
             if (vcnt > 0) {
                 int idx = s_btn_st.phonebook_idx;
                 if (idx < 0 || idx >= vcnt) idx = 0;
-                sip_client_dial(s_btn_cfg.phonebook[valid[idx]].number);
+                voip_dial(s_btn_cfg.phonebook[valid[idx]].number);
             }
         } else {
-            sip_client_button_action();
+            voip_button_action();
         }
     }
 }
@@ -334,7 +393,7 @@ static void ui_anim_task(void *arg)
 
         if (s_anim_st.call_state != CALL_STATE_IDLE) {
             uint8_t mic = 0, spk = 0;
-            sip_client_get_audio_levels(&mic, &spk);
+            voip_get_audio_levels(&mic, &spk);
             ui_display_render_call_anim(&s_anim_st, frame++, mic, spk);
 
             if (s_anim_st.call_state == CALL_STATE_RINGING_IN) {
@@ -437,7 +496,7 @@ void app_main(void)
     if (!wifi_manager_is_ap_mode()) {
         init_ntp_clock();
     }
-    ESP_ERROR_CHECK(sip_client_start());
+    ESP_ERROR_CHECK(voip_start());
 
     xTaskCreate(ui_anim_task, "ui_anim", 4096, NULL, 4, NULL);
     xTaskCreate(system_monitor_task, "sys_mon", 3072, NULL, 3, NULL);

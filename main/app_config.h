@@ -10,6 +10,11 @@ extern "C" {
 
 #define PHONEBOOK_MAX_ENTRIES 10
 
+typedef enum {
+    CONN_MODE_SIP = 0, // Local LAN direct SIP/UDP + RTP
+    CONN_MODE_WSS = 1, // Cloud WSS (port 443 TLS) via AiPBX Python Bridge
+} conn_mode_t;
+
 typedef struct {
     char name[24];
     char number[24];
@@ -23,6 +28,12 @@ typedef struct {
 
     // Web portal authentication
     char web_pass[65];
+
+    // Connection mode: Local SIP vs Cloud WSS
+    uint8_t conn_mode;        // conn_mode_t (0 = SIP, 1 = WSS)
+    char wss_url[128];        // e.g. wss://pbx.example.com/ws/esp
+    char wss_token[64];       // Device bearer/auth token
+    bool wss_insecure;        // Skip TLS CA check (for self-signed certs)
 
     // SIP / AiPBX subscriber settings
     char sip_server[64];
@@ -53,6 +64,7 @@ esp_err_t app_config_save(const app_config_t *cfg);
 esp_err_t app_config_factory_reset(void);
 bool app_config_has_wifi(const app_config_t *cfg);
 bool app_config_has_sip(const app_config_t *cfg);
+bool app_config_has_wss(const app_config_t *cfg);
 
 #ifdef __cplusplus
 }

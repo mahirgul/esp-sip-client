@@ -112,25 +112,38 @@ static const char INDEX_HTML[] =
 "<button class='btn sec' onclick='doLogout()'>Sign Out</button></div>"
 "<div class='grid'>"
 "<div class='stat'><small>Network / IP</small><b id='stIp'>-</b></div>"
-"<div class='stat'><small>SIP Status</small><b id='stSip'>-</b></div>"
+"<div class='stat'><small>Voice Status</small><b id='stSip'>-</b></div>"
 "<div class='stat'><small>Extension</small><b id='stExt'>-</b></div>"
 "<div class='stat'><small>Battery</small><b id='stBat'>-</b></div>"
 "</div>"
 "<div class='tabs'>"
-"<button class='tab active' data-tab='sip' onclick='openTab(\"sip\")'>SIP</button>"
+"<button class='tab active' data-tab='sip' onclick='openTab(\"sip\")'>SIP / Cloud</button>"
 "<button class='tab' data-tab='pb' onclick='openTab(\"pb\")'>Phonebook</button>"
 "<button class='tab' data-tab='wifi' onclick='openTab(\"wifi\")'>Wi-Fi</button>"
 "<button class='tab' data-tab='dev' onclick='openTab(\"dev\")'>Device</button>"
 "</div>"
-"<div id='tab-sip' class='card'><h2>SIP Subscriber</h2>"
+"<div id='tab-sip' class='card'><h2>Voice Connection</h2>"
+"<label>Connection Mode</label>"
+"<select id='conn_mode' onchange='toggleMode()'>"
+"<option value='0'>Local SIP (LAN Direct UDP)</option>"
+"<option value='1'>Cloud WSS (Internet TLS :443)</option>"
+"</select>"
+"<div id='box-sip'>"
 "<div class='row'><div><label>SIP Server (IP / Host)</label><input id='sip_server' placeholder='192.168.1.10'></div>"
 "<div><label>SIP Port</label><input id='sip_port' type='number' value='5060'></div></div>"
+"<div class='row'><div><label>SIP Password <span id='sipPassHint' style='color:#16a34a'></span></label>"
+"<input id='sip_pass' type='password' placeholder='Leave blank to keep current'></div>"
+"<div><label>Display Name</label><input id='sip_display_name' placeholder='AiPBX Box'></div></div>"
+"<label>Codec</label><select id='sip_codec'><option value='PCMA'>G.711 A-law (PCMA)</option><option value='PCMU'>G.711 u-law (PCMU)</option></select>"
+"</div>"
+"<div id='box-wss' class='hide'>"
+"<label>Cloud Bridge WSS URL</label><input id='wss_url' placeholder='wss://pbx.example.com/ws/esp'>"
+"<label>Device Auth Token <span id='wssTokHint' style='color:#16a34a'></span></label>"
+"<input id='wss_token' type='password' placeholder='Leave blank to keep current'>"
+"<label class='chk'><input id='wss_insecure' type='checkbox'> Skip TLS certificate check (self-signed)</label>"
+"</div>"
 "<div class='row'><div><label>Extension (Username)</label><input id='sip_user' placeholder='101'></div>"
-"<div><label>SIP Password <span id='sipPassHint' style='color:#16a34a'></span></label>"
-"<input id='sip_pass' type='password' placeholder='Leave blank to keep current'></div></div>"
-"<div class='row'><div><label>Display Name</label><input id='sip_display_name' placeholder='AiPBX Box'></div>"
-"<div><label>Codec</label><select id='sip_codec'><option value='PCMA'>G.711 A-law (PCMA)</option><option value='PCMU'>G.711 u-law (PCMU)</option></select></div></div>"
-"<label>Speed Dial Extension (hold on Clock/Info screen)</label><input id='sip_speed_dial' placeholder='e.g. 100'>"
+"<div><label>Speed Dial Extension</label><input id='sip_speed_dial' placeholder='e.g. 100'></div></div>"
 "<label class='chk'><input id='sip_auto_answer' type='checkbox'> Auto-answer incoming calls</label>"
 "</div>"
 "<div id='tab-pb' class='card hide'><h2>Phonebook (Up to 10 Contacts)</h2>"
@@ -170,6 +183,7 @@ static const char INDEX_HTML[] =
 "let pollTimer=null;"
 "function openTab(t){['sip','pb','wifi','dev'].forEach(k=>{$('tab-'+k).classList.toggle('hide',k!==t);});"
 "document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('active',b.dataset.tab===t));}"
+"function toggleMode(){const w=$('conn_mode').value==='1';$('box-sip').classList.toggle('hide',w);$('box-wss').classList.toggle('hide',!w);}"
 "function setMsg(t,ok=true){$('msg').style.color=ok?'#16a34a':'#dc2626';$('msg').textContent=t;}"
 "function showLogin(){$('appView').classList.add('hide');$('loginView').classList.remove('hide');if(pollTimer){clearInterval(pollTimer);pollTimer=null;}$('loginPass').focus();}"
 "function showApp(){$('loginView').classList.add('hide');$('appView').classList.remove('hide');}"
@@ -191,6 +205,9 @@ static const char INDEX_HTML[] =
 "const c=await r.json();"
 "$('wifi_ssid').value=c.wifi_ssid||'';$('hostname').value=c.hostname||'aipbx-box';"
 "$('wifiPassHint').textContent=c.wifi_pass_set?'(saved)':'';"
+"$('conn_mode').value=String(c.conn_mode||0);toggleMode();"
+"$('wss_url').value=c.wss_url||'';$('wssTokHint').textContent=c.wss_token_set?'(saved)':'';"
+"$('wss_insecure').checked=!!c.wss_insecure;"
 "$('sip_server').value=c.sip_server||'';$('sip_port').value=c.sip_port||5060;"
 "$('sip_user').value=c.sip_user||'';$('sip_display_name').value=c.sip_display_name||'';"
 "$('sipPassHint').textContent=c.sip_pass_set?'(saved)':'';"
@@ -219,6 +236,8 @@ static const char INDEX_HTML[] =
 "const pb=[];for(let i=0;i<10;i++){pb.push({name:($('pb_n'+i)?.value||'').trim(),number:($('pb_e'+i)?.value||'').trim()});}"
 "const body={wifi_ssid:$('wifi_ssid').value.trim(),wifi_pass:$('wifi_pass').value,"
 "hostname:$('hostname').value.trim(),web_pass:$('web_pass').value,"
+"conn_mode:parseInt($('conn_mode').value||'0',10),wss_url:$('wss_url').value.trim(),"
+"wss_token:$('wss_token').value,wss_insecure:$('wss_insecure').checked,"
 "sip_server:$('sip_server').value.trim(),sip_port:parseInt($('sip_port').value||'5060',10),"
 "sip_user:$('sip_user').value.trim(),sip_pass:$('sip_pass').value,"
 "sip_display_name:$('sip_display_name').value.trim(),sip_codec:$('sip_codec').value,"
@@ -228,7 +247,7 @@ static const char INDEX_HTML[] =
 "dial_hold_sec:parseInt($('dial_hold_sec').value||'1',10),phonebook:pb,reboot:reboot};"
 "const r=await fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});"
 "if(r.status===401){showLogin();return;}"
-"if(r.ok){$('wifi_pass').value='';$('sip_pass').value='';$('web_pass').value='';"
+"if(r.ok){$('wifi_pass').value='';$('sip_pass').value='';$('wss_token').value='';$('web_pass').value='';"
 "setMsg(reboot?'Saved! Rebooting device...':'Settings saved.');if(!reboot)loadCfg();}else{setMsg('Save failed!',false);}}"
 "async function postAct(url,m){const r=await fetch(url,{method:'POST'});if(r.status===401){showLogin();return;}setMsg(m);}"
 "async function factoryReset(){if(confirm('Reset all Wi-Fi and SIP settings to defaults?')){"
@@ -393,6 +412,10 @@ static esp_err_t handle_api_config_get(httpd_req_t *req)
     cJSON_AddStringToObject(root, "wifi_ssid", cfg.wifi_ssid);
     cJSON_AddBoolToObject(root, "wifi_pass_set", cfg.wifi_pass[0] != '\0');
     cJSON_AddStringToObject(root, "hostname", cfg.hostname);
+    cJSON_AddNumberToObject(root, "conn_mode", cfg.conn_mode);
+    cJSON_AddStringToObject(root, "wss_url", cfg.wss_url);
+    cJSON_AddBoolToObject(root, "wss_token_set", cfg.wss_token[0] != '\0');
+    cJSON_AddBoolToObject(root, "wss_insecure", cfg.wss_insecure);
     cJSON_AddStringToObject(root, "sip_server", cfg.sip_server);
     cJSON_AddNumberToObject(root, "sip_port", cfg.sip_port);
     cJSON_AddStringToObject(root, "sip_user", cfg.sip_user);
@@ -451,6 +474,17 @@ static esp_err_t handle_api_config_post(httpd_req_t *req)
     copy_json_str(root, "wifi_pass", cfg.wifi_pass, sizeof(cfg.wifi_pass), true);
     copy_json_str(root, "hostname", cfg.hostname, sizeof(cfg.hostname), true);
     copy_json_str(root, "web_pass", cfg.web_pass, sizeof(cfg.web_pass), true);
+
+    copy_json_str(root, "wss_url", cfg.wss_url, sizeof(cfg.wss_url), false);
+    copy_json_str(root, "wss_token", cfg.wss_token, sizeof(cfg.wss_token), true);
+    cJSON *cm = cJSON_GetObjectItem(root, "conn_mode");
+    if (cJSON_IsNumber(cm) && cm->valueint >= 0 && cm->valueint <= CONN_MODE_WSS) {
+        cfg.conn_mode = (uint8_t)cm->valueint;
+    }
+    cJSON *wi = cJSON_GetObjectItem(root, "wss_insecure");
+    if (cJSON_IsBool(wi)) {
+        cfg.wss_insecure = cJSON_IsTrue(wi);
+    }
 
     copy_json_str(root, "sip_server", cfg.sip_server, sizeof(cfg.sip_server), false);
     copy_json_str(root, "sip_user", cfg.sip_user, sizeof(cfg.sip_user), false);

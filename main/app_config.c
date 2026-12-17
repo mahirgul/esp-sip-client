@@ -41,6 +41,8 @@ static void set_defaults(app_config_t *cfg)
     strncpy(cfg->hostname, "aipbx-box", sizeof(cfg->hostname) - 1);
     strncpy(cfg->web_pass, DEFAULT_WEB_PASS, sizeof(cfg->web_pass) - 1);
 
+    cfg->conn_mode = CONN_MODE_SIP;
+    cfg->wss_insecure = false;
     cfg->sip_port = 5060;
     strncpy(cfg->sip_display_name, "AiPBX Box", sizeof(cfg->sip_display_name) - 1);
     strncpy(cfg->sip_codec, "PCMA", sizeof(cfg->sip_codec) - 1);
@@ -83,6 +85,17 @@ esp_err_t app_config_init(void)
         read_str(h, "wifi_pass", s_cfg.wifi_pass, sizeof(s_cfg.wifi_pass));
         read_str(h, "hostname", s_cfg.hostname, sizeof(s_cfg.hostname));
         read_str(h, "web_pass", s_cfg.web_pass, sizeof(s_cfg.web_pass));
+
+        uint8_t cm = 0;
+        if (nvs_get_u8(h, "conn_mode", &cm) == ESP_OK && cm <= CONN_MODE_WSS) {
+            s_cfg.conn_mode = cm;
+        }
+        read_str(h, "wss_url", s_cfg.wss_url, sizeof(s_cfg.wss_url));
+        read_str(h, "wss_tok", s_cfg.wss_token, sizeof(s_cfg.wss_token));
+        uint8_t winsec = 0;
+        if (nvs_get_u8(h, "wss_insec", &winsec) == ESP_OK) {
+            s_cfg.wss_insecure = (winsec != 0);
+        }
 
         read_str(h, "sip_srv", s_cfg.sip_server, sizeof(s_cfg.sip_server));
         uint16_t port = 5060;
@@ -165,12 +178,18 @@ esp_err_t app_config_save(const app_config_t *cfg)
     if (s_cfg.mic_gain > 100) s_cfg.mic_gain = 100;
     if (s_cfg.screen_brightness < 10) s_cfg.screen_brightness = 10;
     if (s_cfg.screen_brightness > 100) s_cfg.screen_brightness = 100;
+    if (s_cfg.conn_mode > CONN_MODE_WSS) s_cfg.conn_mode = CONN_MODE_SIP;
     if (s_cfg.dial_hold_sec > 2) s_cfg.dial_hold_sec = 2;
 
     nvs_set_str(h, "wifi_ssid", s_cfg.wifi_ssid);
     nvs_set_str(h, "wifi_pass", s_cfg.wifi_pass);
     nvs_set_str(h, "hostname", s_cfg.hostname);
     nvs_set_str(h, "web_pass", s_cfg.web_pass);
+
+    nvs_set_u8(h, "conn_mode", s_cfg.conn_mode);
+    nvs_set_str(h, "wss_url", s_cfg.wss_url);
+    nvs_set_str(h, "wss_tok", s_cfg.wss_token);
+    nvs_set_u8(h, "wss_insec", s_cfg.wss_insecure ? 1 : 0);
 
     nvs_set_str(h, "sip_srv", s_cfg.sip_server);
     nvs_set_u16(h, "sip_port", s_cfg.sip_port);
@@ -220,4 +239,9 @@ bool app_config_has_wifi(const app_config_t *cfg)
 bool app_config_has_sip(const app_config_t *cfg)
 {
     return cfg && cfg->sip_server[0] != '\0' && cfg->sip_user[0] != '\0';
+}
+
+bool app_config_has_wss(const app_config_t *cfg)
+{
+    return cfg && cfg->wss_url[0] != '\0' && cfg->wss_token[0] != '\0';
 }
