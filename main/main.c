@@ -9,6 +9,7 @@
 #include "wifi_manager.h"
 
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include "esp_log.h"
 #include "esp_sntp.h"
@@ -347,6 +348,49 @@ static void on_button_event(board_btn_event_t ev)
         }
         if (s_btn_st.call_state == CALL_STATE_CALLING_OUT) {
             voip_button_action();
+            return;
+        }
+
+        if (s_btn_st.ui_page == UI_PAGE_DIALPAD) {
+            if (ev == BTN_EVENT_PHYS_SHORT) {
+                if (s_btn_st.dial_buf[0] != '\0') {
+                    char num[24];
+                    strncpy(num, s_btn_st.dial_buf, sizeof(num) - 1);
+                    num[sizeof(num) - 1] = '\0';
+                    app_state_dial_clear();
+                    voip_dial(num);
+                }
+                return;
+            }
+            int tx = 120, ty = 120;
+            board_get_last_tap_xy(&tx, &ty);
+            if (ty < 58) {
+                app_state_dial_backspace();
+                return;
+            }
+            if (ty >= 188) return;
+            int row = (ty < 90) ? 0 : (ty < 121) ? 1 : (ty < 152) ? 2 : 3;
+            int col = (tx < 94) ? 0 : (tx < 146) ? 1 : 2;
+            static const char PAD[4][3] = {
+                {'1', '2', '3'},
+                {'4', '5', '6'},
+                {'7', '8', '9'},
+                {'<', '0', 'C'},
+            };
+            char k = PAD[row][col];
+            if (k == '<') {
+                app_state_dial_backspace();
+            } else if (k == 'C') {
+                if (s_btn_st.dial_buf[0] != '\0') {
+                    char num[24];
+                    strncpy(num, s_btn_st.dial_buf, sizeof(num) - 1);
+                    num[sizeof(num) - 1] = '\0';
+                    app_state_dial_clear();
+                    voip_dial(num);
+                }
+            } else {
+                app_state_dial_append(k);
+            }
             return;
         }
 

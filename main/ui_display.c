@@ -527,8 +527,8 @@ static void fb_arc_deg_3d(int cx, int cy, int r_inner, int r_outer, float start_
 
 static void fb_page_dots(ui_page_t active, uint16_t active_col, uint16_t dim_col)
 {
-    int xs[5] = {88, 104, 120, 136, 152};
-    for (int i = 0; i < 5; i++) {
+    int xs[6] = {80, 96, 112, 128, 144, 160};
+    for (int i = 0; i < UI_PAGE_COUNT && i < 6; i++) {
         bool is_act = (i == (int)active);
         fb_dot_3d(xs[i], 214, is_act ? 4 : 3, is_act ? active_col : dim_col, is_act);
     }
@@ -733,6 +733,7 @@ static uint16_t get_page_ring_color(const app_state_t *st, ui_page_t page)
     uint16_t blue = rgb565(59, 130, 246);
     uint16_t purple = rgb565(175, 95, 250);
 
+    if (page == UI_PAGE_DIALPAD) return blue;
     if (page == UI_PAGE_RECENTS) return amber;
     if (page == UI_PAGE_PHONEBOOK) return purple;
     if (page == UI_PAGE_SETTINGS) return cyan;
@@ -814,6 +815,64 @@ static void render_idle_page_content(uint16_t *dst, const app_state_t *st, ui_pa
             fb_text_centered(167, bat, 2, st->is_charging ? green : muted);
         }
         fb_page_dots(UI_PAGE_CLOCK, green, dim);
+    } else if (page == UI_PAGE_DIALPAD) {
+        // Top number display pill
+        fb_pill_3d(56, 30, 128, 25, 11, card_bg, st->dial_buf[0] ? cyan : card_bdr, st->dial_buf[0] != '\0');
+        if (st->dial_buf[0]) {
+            size_t dlen = strlen(st->dial_buf);
+            const char *disp = (dlen > 10) ? (st->dial_buf + dlen - 10) : st->dial_buf;
+            fb_text_centered(36, disp, 2, white);
+        } else {
+            fb_text_centered(36, "DIAL...", 2, muted);
+        }
+
+        // 4x3 3D Glossy Round-Safe Keypad Grid
+        static const char *KEYS[4][3] = {
+            {"1", "2", "3"},
+            {"4", "5", "6"},
+            {"7", "8", "9"},
+            {"<", "0", "OK"},
+        };
+        static const int ROW_Y[4] = {60, 91, 122, 153};
+        static const int ROW_W[4] = {48, 52, 52, 48};
+        static const int ROW_X[4][3] = {
+            {42, 96, 150},
+            {34, 94, 154},
+            {34, 94, 154},
+            {42, 96, 150},
+        };
+        for (int r = 0; r < 4; r++) {
+            for (int c = 0; c < 3; c++) {
+                int kx = ROW_X[r][c];
+                int ky = ROW_Y[r];
+                int kw = ROW_W[r];
+                int kh = 27;
+                uint16_t kbg = card_bg;
+                uint16_t kbdr = card_bdr;
+                uint16_t ktxt = white;
+                bool glow = false;
+
+                if (r == 3 && c == 0) {
+                    // Backspace key (Amber)
+                    kbg = rgb565(68, 44, 16);
+                    kbdr = amber;
+                    ktxt = amber;
+                } else if (r == 3 && c == 2) {
+                    // Call key (Bright 3D Green when number entered)
+                    bool ready = (st->dial_buf[0] != '\0');
+                    kbg = ready ? rgb565(20, 125, 62) : rgb565(18, 48, 34);
+                    kbdr = ready ? green : rgb565(34, 88, 56);
+                    ktxt = ready ? white : muted;
+                    glow = ready;
+                }
+
+                fb_pill_3d(kx, ky, kw, kh, 9, kbg, kbdr, glow);
+                const char *lbl = KEYS[r][c];
+                int tw = (int)strlen(lbl) * 12 - 2;
+                fb_text_at(kx + (kw - tw) / 2, ky + 7, lbl, 2, ktxt);
+            }
+        }
+        fb_page_dots(UI_PAGE_DIALPAD, blue, dim);
     } else if (page == UI_PAGE_RECENTS) {
         fb_text_centered(32, "RECENTS", 2, amber);
         if (st->recent_count <= 0) {

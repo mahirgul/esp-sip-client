@@ -32,6 +32,7 @@ typedef enum {
 
 typedef enum {
     UI_PAGE_CLOCK = 0,
+    UI_PAGE_DIALPAD,
     UI_PAGE_INFO,
     UI_PAGE_RECENTS,
     UI_PAGE_PHONEBOOK,
@@ -79,6 +80,7 @@ typedef struct {
     bool auto_answer;
     bool screen_asleep;
     uint8_t hold_pct;     // 0 = idle, 1..100 = hold-to-dial ring gauge progress
+    char dial_buf[24];    // Number being typed on Dialpad page
 } app_state_t;
 
 typedef void (*app_state_cb_t)(const app_state_t *state);
@@ -103,6 +105,9 @@ void app_state_set_hold_pct(uint8_t pct);
 void app_state_set_muted(bool muted);
 void app_state_inc_missed(void);
 void app_state_clear_missed(void);
+void app_state_dial_append(char ch);
+void app_state_dial_backspace(void);
+void app_state_dial_clear(void);
 
 #ifdef __cplusplus
 }

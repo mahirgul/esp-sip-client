@@ -291,3 +291,42 @@ void app_state_clear_missed(void)
     xSemaphoreGive(s_mutex);
     notify();
 }
+
+void app_state_dial_append(char ch)
+{
+    bool changed = false;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    size_t len = strlen(s_state.dial_buf);
+    if (len < 18 && len + 1 < sizeof(s_state.dial_buf)) {
+        s_state.dial_buf[len] = ch;
+        s_state.dial_buf[len + 1] = '\0';
+        changed = true;
+    }
+    xSemaphoreGive(s_mutex);
+    if (changed) notify();
+}
+
+void app_state_dial_backspace(void)
+{
+    bool changed = false;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    size_t len = strlen(s_state.dial_buf);
+    if (len > 0) {
+        s_state.dial_buf[len - 1] = '\0';
+        changed = true;
+    }
+    xSemaphoreGive(s_mutex);
+    if (changed) notify();
+}
+
+void app_state_dial_clear(void)
+{
+    bool changed = false;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if (s_state.dial_buf[0] != '\0') {
+        s_state.dial_buf[0] = '\0';
+        changed = true;
+    }
+    xSemaphoreGive(s_mutex);
+    if (changed) notify();
+}
