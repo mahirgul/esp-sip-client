@@ -27,9 +27,27 @@ static uint16_t *s_fb = NULL;
 static uint16_t *s_bg_cache = NULL;
 static uint16_t *s_page_a = NULL;
 static uint16_t *s_page_b = NULL;
+static uint16_t *s_dma_strip = NULL;
 static uint16_t *s_draw_target = NULL;
 static SemaphoreHandle_t s_lock = NULL;
 static uint8_t s_last_brightness = 80;
+
+#define DMA_STRIP_LINES 16
+
+static void panel_flush_fb(void)
+{
+    if (!s_panel || !s_fb) return;
+    if (!s_dma_strip) {
+        esp_lcd_panel_draw_bitmap(s_panel, 0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT, s_fb);
+        return;
+    }
+    for (int y = 0; y < DISPLAY_HEIGHT; y += DMA_STRIP_LINES) {
+        int h = DISPLAY_HEIGHT - y;
+        if (h > DMA_STRIP_LINES) h = DMA_STRIP_LINES;
+        memcpy(s_dma_strip, s_fb + y * DISPLAY_WIDTH, (size_t)(DISPLAY_WIDTH * h) * sizeof(uint16_t));
+        esp_lcd_panel_draw_bitmap(s_panel, 0, y, DISPLAY_WIDTH, y + h, s_dma_strip);
+    }
+}
 
 // Drag cache state (protected by s_lock)
 static bool s_drag_cached = false;
@@ -616,6 +634,8 @@ esp_err_t ui_display_init(void)
     s_bg_cache = heap_caps_malloc(fb_bytes, MALLOC_CAP_SPIRAM);
     s_page_a = heap_caps_malloc(fb_bytes, MALLOC_CAP_SPIRAM);
     s_page_b = heap_caps_malloc(fb_bytes, MALLOC_CAP_SPIRAM);
+    s_dma_strip = heap_caps_malloc(DISPLAY_WIDTH * DMA_STRIP_LINES * sizeof(uint16_t),
+                                   MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
     s_draw_target = s_fb;
     if (!s_fb) {
         ESP_LOGE(TAG, "Failed to allocate framebuffer");
@@ -644,7 +664,7 @@ esp_err_t ui_display_init(void)
     ESP_ERROR_CHECK(ledc_channel_config(&ledc_ch));
 
     spi_bus_config_t buscfg = GC9A01_PANEL_BUS_SPI_CONFIG(
-        PIN_LCD_SCLK, PIN_LCD_MOSI, DISPLAY_WIDTH * 40 * sizeof(uint16_t));
+        PIN_LCD_SCLK, PIN_LCD_MOSI, DISPLAY_WIDTH * DMA_STRIP_LINES * sizeof(uint16_t));
     ESP_ERROR_CHECK(spi_bus_initialize(SPI2_HOST, &buscfg, SPI_DMA_CH_AUTO));
 
     esp_lcd_panel_io_handle_t io_handle = NULL;
@@ -666,7 +686,7 @@ esp_err_t ui_display_init(void)
     ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(s_panel, true));
 
     fb_fill_bg();
-    esp_lcd_panel_draw_bitmap(s_panel, 0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT, s_fb);
+    panel_flush_fb();
     ui_display_set_backlight(true);
 
     ESP_LOGI(TAG, "GC9A01 240x240 round display initialized (3D glossy renderer)");
@@ -935,7 +955,7 @@ static void composite_vdrag_frame(const app_state_t *st, int dy)
         ? get_page_ring_color(st, s_drag_page_b)
         : get_page_ring_color(st, s_drag_page_a);
     fb_ring_3d(120, 120, 112, 119, ring_col);
-    esp_lcd_panel_draw_bitmap(s_panel, 0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT, s_fb);
+    panel_flush_fb();
 }
 
 void ui_display_drag_update(const app_state_t *st, int dy)
@@ -1032,7 +1052,7 @@ static void composite_hdrag_frame(const app_state_t *st, int dx)
         fb_rect(split_x - 1, 28, 2, DISPLAY_HEIGHT - 56, rgb565(90, 130, 190));
     }
     fb_ring_3d(120, 120, 112, 119, get_page_ring_color(st, st->ui_page));
-    esp_lcd_panel_draw_bitmap(s_panel, 0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT, s_fb);
+    panel_flush_fb();
 }
 
 void ui_display_hdrag_update(const app_state_t *st, int dx, int item_count)
@@ -1193,7 +1213,7 @@ void ui_display_render_call_anim(const app_state_t *st, uint32_t frame, uint8_t 
         fb_text_centered(192, "<>:MUTE  TAP:END", 1, muted);
     }
 
-    esp_lcd_panel_draw_bitmap(s_panel, 0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT, s_fb);
+    panel_flush_fb();
     xSemaphoreGive(s_lock);
 }
 
@@ -1217,7 +1237,7 @@ void ui_display_render(const app_state_t *st)
 
     if (st->net_state == NET_STATE_STA_CONNECTED) {
         render_idle_page_content(s_fb, st, st->ui_page, true, -1);
-        esp_lcd_panel_draw_bitmap(s_panel, 0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT, s_fb);
+        panel_flush_fb();
         xSemaphoreGive(s_lock);
         return;
     }
@@ -1239,6 +1259,6 @@ void ui_display_render(const app_state_t *st)
         if (st->sta_ssid[0]) fb_text_centered(150, st->sta_ssid, 2, muted);
     }
 
-    esp_lcd_panel_draw_bitmap(s_panel, 0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT, s_fb);
+    panel_flush_fb();
     xSemaphoreGive(s_lock);
 }
