@@ -125,21 +125,29 @@ static void wss_audio_rx_task(void *arg)
 static void enter_in_call(const char *peer)
 {
     audio_hal_ring_stop();
+    char peer_copy[48];
+    xSemaphoreTake(s_lock, portMAX_DELAY);
     if (peer && peer[0]) {
         strncpy(s_peer, peer, sizeof(s_peer) - 1);
         s_peer[sizeof(s_peer) - 1] = '\0';
     }
+    strncpy(peer_copy, s_peer, sizeof(peer_copy) - 1);
+    peer_copy[sizeof(peer_copy) - 1] = '\0';
     if (s_rx_queue) xQueueReset(s_rx_queue);
     s_call_state = CALL_STATE_IN_CALL;
     s_muted = false;
     s_call_start_us = esp_timer_get_time();
-    app_state_set_muted(false);
-    app_state_set_call(CALL_STATE_IN_CALL, s_peer, 0);
+    bool need_rx = (s_audio_rx_task == NULL);
+    bool need_tx = (s_audio_tx_task == NULL);
+    xSemaphoreGive(s_lock);
 
-    if (!s_audio_rx_task) {
+    app_state_set_muted(false);
+    app_state_set_call(CALL_STATE_IN_CALL, peer_copy, 0);
+
+    if (need_rx) {
         xTaskCreate(wss_audio_rx_task, "wss_aud_rx", 3072, NULL, 5, &s_audio_rx_task);
     }
-    if (!s_audio_tx_task) {
+    if (need_tx) {
         xTaskCreate(wss_audio_tx_task, "wss_aud_tx", 4096, NULL, 5, &s_audio_tx_task);
     }
 }
@@ -147,14 +155,18 @@ static void enter_in_call(const char *peer)
 static void end_call_local(bool count_missed)
 {
     audio_hal_ring_stop();
-    if (count_missed && s_call_state == CALL_STATE_RINGING_IN) {
-        app_state_inc_missed();
-    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool was_ringing = (s_call_state == CALL_STATE_RINGING_IN);
     s_call_state = CALL_STATE_IDLE;
     s_muted = false;
     s_mic_level = 0;
     s_spk_level = 0;
     s_peer[0] = '\0';
+    xSemaphoreGive(s_lock);
+
+    if (count_missed && was_ringing) {
+        app_state_inc_missed();
+    }
     app_state_set_muted(false);
     app_state_set_call(CALL_STATE_IDLE, "", 0);
 }
@@ -324,6 +336,18 @@ static void wss_housekeeping_task(void *arg)
     vTaskDelete(NULL);
 }
 
+static void cleanup_transports(void)
+{
+    if (s_ws_transport) {
+        esp_transport_destroy(s_ws_transport);
+        s_ws_transport = NULL;
+    }
+    if (s_ssl_transport) {
+        esp_transport_destroy(s_ssl_transport);
+        s_ssl_transport = NULL;
+    }
+}
+
 esp_err_t wss_client_start(void)
 {
     if (!s_lock) s_lock = xSemaphoreCreateMutex();
@@ -405,6 +429,7 @@ esp_err_t wss_client_start(void)
 
     s_ws = esp_websocket_client_init(&ws_cfg);
     if (!s_ws) {
+        cleanup_transports();
         ESP_LOGE(TAG, "Failed to init WebSocket client");
         app_state_set_sip(SIP_STATE_REG_FAILED, s_ext_label, "WS Init Fail");
         return ESP_FAIL;
@@ -423,6 +448,7 @@ esp_err_t wss_client_start(void)
         ESP_LOGE(TAG, "Failed to start WebSocket client: %s", esp_err_to_name(err));
         esp_websocket_client_destroy(s_ws);
         s_ws = NULL;
+        cleanup_transports();
         s_running = false;
         app_state_set_sip(SIP_STATE_REG_FAILED, s_ext_label, "WS Start Fail");
         return err;
@@ -442,14 +468,7 @@ void wss_client_stop(void)
         esp_websocket_client_destroy(s_ws);
         s_ws = NULL;
     }
-    if (s_ws_transport) {
-        esp_transport_destroy(s_ws_transport);
-        s_ws_transport = NULL;
-    }
-    if (s_ssl_transport) {
-        esp_transport_destroy(s_ssl_transport);
-        s_ssl_transport = NULL;
-    }
+    cleanup_transports();
     s_connected = false;
     s_registered = false;
     for (int i = 0; i < 30 && (s_housekeeping_task || s_audio_tx_task || s_audio_rx_task); i++) {
@@ -459,31 +478,51 @@ void wss_client_stop(void)
 
 void wss_client_dial(const char *number)
 {
-    if (!s_registered || !number || !number[0] || s_call_state != CALL_STATE_IDLE) return;
+    if (!s_registered || !number || !number[0] || !s_lock) return;
+    char peer_copy[48];
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_call_state != CALL_STATE_IDLE) {
+        xSemaphoreGive(s_lock);
+        return;
+    }
     strncpy(s_peer, number, sizeof(s_peer) - 1);
     s_peer[sizeof(s_peer) - 1] = '\0';
+    strncpy(peer_copy, s_peer, sizeof(peer_copy) - 1);
+    peer_copy[sizeof(peer_copy) - 1] = '\0';
     s_call_state = CALL_STATE_CALLING_OUT;
-    app_state_add_recent(s_peer, true);
-    app_state_set_call(CALL_STATE_CALLING_OUT, s_peer, 0);
+    xSemaphoreGive(s_lock);
+
+    app_state_add_recent(peer_copy, true);
+    app_state_set_call(CALL_STATE_CALLING_OUT, peer_copy, 0);
 
     cJSON *msg = cJSON_CreateObject();
     cJSON_AddStringToObject(msg, "type", "dial");
-    cJSON_AddStringToObject(msg, "to", s_peer);
+    cJSON_AddStringToObject(msg, "to", peer_copy);
     char *txt = cJSON_PrintUnformatted(msg);
     cJSON_Delete(msg);
     if (txt) {
         send_json(txt);
         free(txt);
     }
-    ESP_LOGI(TAG, "Dialing '%s' via Cloud WSS", s_peer);
+    ESP_LOGI(TAG, "Dialing '%s' via Cloud WSS", peer_copy);
 }
 
 void wss_client_answer(void)
 {
-    if (s_call_state != CALL_STATE_RINGING_IN) return;
-    ESP_LOGI(TAG, "Answering incoming Cloud WSS call from %s", s_peer);
+    if (!s_lock) return;
+    char peer_copy[48];
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_call_state != CALL_STATE_RINGING_IN) {
+        xSemaphoreGive(s_lock);
+        return;
+    }
+    strncpy(peer_copy, s_peer, sizeof(peer_copy) - 1);
+    peer_copy[sizeof(peer_copy) - 1] = '\0';
+    xSemaphoreGive(s_lock);
+
+    ESP_LOGI(TAG, "Answering incoming Cloud WSS call from %s", peer_copy);
     send_json("{\"type\":\"answer\"}");
-    enter_in_call(s_peer);
+    enter_in_call(peer_copy);
 }
 
 void wss_client_hangup(void)

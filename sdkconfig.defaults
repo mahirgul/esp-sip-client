@@ -30,3 +30,7 @@ CONFIG_FREERTOS_HZ=1000
 # LWIP
 CONFIG_LWIP_MAX_SOCKETS=16
 CONFIG_LWIP_SO_REUSE=y
+
+# TLS (enable optional self-signed mode; default still verifies via crt_bundle_attach)
+CONFIG_ESP_TLS_INSECURE=y
+CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY=y

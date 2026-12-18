@@ -20,7 +20,7 @@ Turns an inexpensive circular ESP32-S3 voice box into a full-duplex Asterisk / F
 - **3D Glossy 240×240 Round Touch UI (`GC9A01` + `CST816D`)**
   - **Smartwatch 3D Renderer:** Precomputed radial-gradient watch-glass background, drop-shadowed vertical-gradient text, glossy 3D spherical buttons (`X` / `OK`), raised glass cards, glowing bezel rings, and synchronized internal SPI DMA strip transfers (tear-free during TLS calls)
   - **1:1 Finger-Tracking Transitions:** Smooth PSRAM double-buffered vertical menu sliding and horizontal contact sliding with cubic ease-out physics
-  - **5 Screens:** `Clock` (NTP time/date + battery arc + SIP/WSS dot) · `Info` · `Recents` (last 10 calls persisted in NVS) · `Phonebook` (up to 10 contacts) · `Settings` (Volume, PWM Brightness & live **Auto-Answer ON/OFF**)
+  - **6 Screens:** `Clock` (NTP time/date + battery arc + SIP/WSS dot) · `Dialpad` (3D round touch 0–9 keypad + Backspace + Call) · `Info` · `Recents` (last 10 calls persisted in NVS) · `Phonebook` (up to 10 contacts) · `Settings` (Volume, PWM Brightness & live **Auto-Answer ON/OFF**)
   - **Hold-to-Dial Speedometer Gauge:** Thick 16 px glowing clockwise circular progress ring prevents accidental dialing (configurable `Instant` / `1s` / `2s`)
   - **Live Call Animations:** Expanding green sonar radar ripples + 3D Answer/Reject buttons on incoming calls, rotating cyan orbit spinner on outgoing calls, and a live 9-bar 3D audio EQ visualizer + Mute indicator during calls
   - **Missed Call Badge & Auto Sleep:** Red missed-call badge + RGB LED (`IO48`) indicator, idle backlight sleep with **tap-to-wake** or physical button wake
@@ -47,7 +47,8 @@ Tested on **Spotpear `ESP32S3-AI-BOX-1.28`** (ESP32-S3 QFN56, 16 MB QIO Flash, 8
 
 | Context | Gesture / Button | Action |
 | :--- | :--- | :--- |
-| **Idle** | Swipe **Up / Down** | Slide between `Clock`, `Info`, `Recents`, `Phonebook`, `Settings` |
+| **Idle** | Swipe **Up / Down** | Slide between `Clock`, `Dialpad`, `Info`, `Recents`, `Phonebook`, `Settings` |
+| **Dialpad** | Tap **`0`–`9`** / **`<`** / **`OK`** | Enter digits / Backspace / Dial immediately (left physical button also dials) |
 | **Recents / Phonebook** | Swipe **Left / Right** | Slide between entries (up to 10) |
 | **Recents / Phonebook** | **Hold** (1s / 2s) | Fill circular gauge to dial selected number |
 | **Settings** | **Tap** / Swipe **Left / Right** | Switch `VOL` → `BRT` → `AUTO` / Adjust or toggle live |

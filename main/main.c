@@ -15,12 +15,14 @@
 #include "esp_sntp.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 
 #define TAG "main"
 
 static app_config_t s_btn_cfg;
 static app_state_t s_btn_st;
+static SemaphoreHandle_t s_input_lock = NULL;
 static volatile int64_t s_last_activity_us = 0;
 static uint8_t s_conn_mode = CONN_MODE_SIP;
 
@@ -191,7 +193,7 @@ static void toggle_auto_answer(void)
     ESP_LOGI(TAG, "Auto-answer set to %s", s_btn_cfg.sip_auto_answer ? "ON" : "OFF");
 }
 
-static void on_hold_progress(uint8_t pct)
+static void on_hold_progress_locked(uint8_t pct)
 {
     app_state_get(&s_btn_st);
     if (pct == 0) {
@@ -217,7 +219,15 @@ static void on_hold_progress(uint8_t pct)
     }
 }
 
-static void on_drag(bool is_horizontal, int delta, bool finished)
+static void on_hold_progress(uint8_t pct)
+{
+    if (!s_input_lock) return;
+    xSemaphoreTake(s_input_lock, portMAX_DELAY);
+    on_hold_progress_locked(pct);
+    xSemaphoreGive(s_input_lock);
+}
+
+static void on_drag_locked(bool is_horizontal, int delta, bool finished)
 {
     app_state_get(&s_btn_st);
     if (s_btn_st.screen_asleep) return;
@@ -278,7 +288,15 @@ static void on_drag(bool is_horizontal, int delta, bool finished)
     }
 }
 
-static void on_button_event(board_btn_event_t ev)
+static void on_drag(bool is_horizontal, int delta, bool finished)
+{
+    if (!s_input_lock) return;
+    xSemaphoreTake(s_input_lock, portMAX_DELAY);
+    on_drag_locked(is_horizontal, delta, finished);
+    xSemaphoreGive(s_input_lock);
+}
+
+static void on_button_event_locked(board_btn_event_t ev)
 {
     if (ev == BTN_EVENT_LONG_PRESS_5S) {
         ESP_LOGW(TAG, "Long press -> switching to AP Setup Mode");
@@ -426,6 +444,14 @@ static void on_button_event(board_btn_event_t ev)
     }
 }
 
+static void on_button_event(board_btn_event_t ev)
+{
+    if (!s_input_lock) return;
+    xSemaphoreTake(s_input_lock, portMAX_DELAY);
+    on_button_event_locked(ev);
+    xSemaphoreGive(s_input_lock);
+}
+
 static void ui_anim_task(void *arg)
 {
     static app_state_t s_anim_st;
@@ -513,6 +539,7 @@ void app_main(void)
     static app_config_t cfg;
     app_config_get(&cfg);
 
+    s_input_lock = xSemaphoreCreateMutex();
     ESP_ERROR_CHECK(board_bsp_init(on_button_event));
     board_set_touch_hold_ms((uint16_t)cfg.dial_hold_sec * 1000);
     board_set_hold_progress_cb(on_hold_progress);

@@ -56,14 +56,14 @@ location /ws/esp {
 ## 3. Wire Protocol (ESP32-S3 ↔ Python Bridge)
 
 ### 3.1 Connection & Authentication
-- **Endpoint URL:** `wss://<aipbx-domain>/ws/esp`
+- **Endpoint URL:** `wss://<aipbx-domain>/api/plugins/wss-voice-bridge/ws` (or `/ws/esp`)
 - **HTTP Upgrade Header (optional secondary check):** `Authorization: Bearer <device_token>`
 - **Mandatory First Text Frame (Device → Server)** immediately after WebSocket connect:
   ```json
   {
     "type": "auth",
     "token": "<device_token>",
-    "ext": "973044",
+    "ext": "101",
     "codec": "pcma",
     "rate": 8000,
     "ptime": 20,
@@ -72,7 +72,7 @@ location /ws/esp {
   ```
 - **Server Response on Success (after authenticating token AND registering extension on local Asterisk):**
   ```json
-  {"type": "registered", "ext": "973044"}
+  {"type": "registered", "ext": "101"}
   ```
 - **Server Response on Failure (then close WebSocket with code `4001`/`4003`):**
   ```json

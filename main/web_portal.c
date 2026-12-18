@@ -218,20 +218,23 @@ static const char INDEX_HTML[] =
 "$('screen_brightness').value=c.screen_brightness||80;$('vBrt').textContent=c.screen_brightness||80;"
 "$('screen_timeout_sec').value=(c.screen_timeout_sec!==undefined)?c.screen_timeout_sec:30;"
 "$('dial_hold_sec').value=(c.dial_hold_sec!==undefined)?String(c.dial_hold_sec):'1';"
-"const pb=c.phonebook||[];let h='';"
+"const pb=c.phonebook||[];const pbEl=$('pbRows');pbEl.textContent='';"
 "for(let i=0;i<10;i++){const e=pb[i]||{name:'',number:''};"
-"h+='<div class=row style=margin-bottom:8px><input id=pb_n'+i+' placeholder=\"Name #'+(i+1)+'\" value=\"'+(e.name||'').replace(/\"/g,'&quot;')+'\">';"
-"h+='<input id=pb_e'+i+' placeholder=\"Extension / Number\" value=\"'+(e.number||'').replace(/\"/g,'&quot;')+'\"></div>';}"
-"$('pbRows').innerHTML=h;}"
+"const row=document.createElement('div');row.className='row';row.style.marginBottom='8px';"
+"const i1=document.createElement('input');i1.id='pb_n'+i;i1.placeholder='Name #'+(i+1);i1.value=e.name||'';"
+"const i2=document.createElement('input');i2.id='pb_e'+i;i2.placeholder='Extension / Number';i2.value=e.number||'';"
+"row.appendChild(i1);row.appendChild(i2);pbEl.appendChild(row);}}"
 "async function scanWifi(){"
-"$('scanList').innerHTML='<div class=net>Scanning...</div>';"
+"const sl=$('scanList');sl.innerHTML='<div class=net>Scanning...</div>';"
 "try{const r=await fetch('/api/scan');if(r.status===401){showLogin();return;}const list=await r.json();"
-"if(!list.length){$('scanList').innerHTML='<div class=net>No networks found</div>';return;}"
-"$('scanList').innerHTML='';list.forEach(n=>{"
+"if(!list.length){sl.innerHTML='<div class=net>No networks found</div>';return;}"
+"sl.textContent='';list.forEach(n=>{"
 "const d=document.createElement('div');d.className='net';"
-"d.innerHTML='<span>'+n.ssid+'</span><span>'+n.rssi+' dBm</span>';"
-"d.onclick=()=>{$('wifi_ssid').value=n.ssid;$('wifi_pass').focus();};"
-"$('scanList').appendChild(d);});}catch(e){$('scanList').innerHTML='<div class=net>Scan failed</div>';}}"
+"const s1=document.createElement('span');s1.textContent=n.ssid||'';"
+"const s2=document.createElement('span');s2.textContent=(n.rssi||0)+' dBm';"
+"d.appendChild(s1);d.appendChild(s2);"
+"d.onclick=()=>{$('wifi_ssid').value=n.ssid||'';$('wifi_pass').focus();};"
+"sl.appendChild(d);});}catch(e){sl.innerHTML='<div class=net>Scan failed</div>';}}"
 "async function saveCfg(reboot){"
 "const pb=[];for(let i=0;i<10;i++){pb.push({name:($('pb_n'+i)?.value||'').trim(),number:($('pb_e'+i)?.value||'').trim()});}"
 "const body={wifi_ssid:$('wifi_ssid').value.trim(),wifi_pass:$('wifi_pass').value,"
@@ -337,13 +340,14 @@ static esp_err_t handle_api_login(httpd_req_t *req)
     }
 
     cJSON *pw = cJSON_GetObjectItem(root, "password");
-    app_config_t cfg;
+    static app_config_t cfg;
     app_config_get(&cfg);
 
     bool ok = (cJSON_IsString(pw) && pw->valuestring && const_time_eq(pw->valuestring, cfg.web_pass));
     cJSON_Delete(root);
 
     if (!ok) {
+        vTaskDelay(pdMS_TO_TICKS(400)); // Rate-limit failed login attempts
         httpd_resp_set_status(req, "401 Unauthorized");
         httpd_resp_set_type(req, "application/json");
         return httpd_resp_sendstr(req, "{\"ok\":false}");
@@ -373,7 +377,7 @@ static esp_err_t handle_api_status(httpd_req_t *req)
 {
     if (require_auth(req) != ESP_OK) return ESP_OK;
 
-    app_state_t st;
+    static app_state_t st;
     app_state_get(&st);
 
     const char *sip_str = "Not Configured";
@@ -405,7 +409,7 @@ static esp_err_t handle_api_config_get(httpd_req_t *req)
 {
     if (require_auth(req) != ESP_OK) return ESP_OK;
 
-    app_config_t cfg;
+    static app_config_t cfg;
     app_config_get(&cfg);
 
     cJSON *root = cJSON_CreateObject();
@@ -467,7 +471,7 @@ static esp_err_t handle_api_config_post(httpd_req_t *req)
         return ESP_FAIL;
     }
 
-    app_config_t cfg;
+    static app_config_t cfg;
     app_config_get(&cfg);
 
     copy_json_str(root, "wifi_ssid", cfg.wifi_ssid, sizeof(cfg.wifi_ssid), false);
@@ -565,7 +569,7 @@ static esp_err_t handle_api_scan(httpd_req_t *req)
 {
     if (require_auth(req) != ESP_OK) return ESP_OK;
 
-    wifi_scan_item_t items[15];
+    static wifi_scan_item_t items[15];
     int count = wifi_manager_scan(items, 15);
 
     cJSON *arr = cJSON_CreateArray();
