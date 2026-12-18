@@ -14,6 +14,7 @@
 #include "esp_transport_ws.h"
 #include "esp_websocket_client.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
@@ -26,6 +27,8 @@ static SemaphoreHandle_t s_lock = NULL;
 static const char *s_alpn_protos[] = {"http/1.1", NULL};
 static TaskHandle_t s_housekeeping_task = NULL;
 static TaskHandle_t s_audio_tx_task = NULL;
+static TaskHandle_t s_audio_rx_task = NULL;
+static QueueHandle_t s_rx_queue = NULL;
 
 static app_config_t s_cfg;
 static volatile bool s_running = false;
@@ -42,7 +45,8 @@ static char s_ext_label[32] = {0};
 static int64_t s_call_start_us = 0;
 
 // Static audio buffers to keep task stacks tiny
-static int16_t s_rx_pcm[320];
+static int16_t s_rx_pcm[AUDIO_FRAME_SAMPLES];
+static uint8_t s_rx_pcma[AUDIO_FRAME_SAMPLES];
 static int16_t s_tx_pcm[AUDIO_FRAME_SAMPLES];
 static uint8_t s_tx_pcma[AUDIO_FRAME_SAMPLES];
 
@@ -79,8 +83,10 @@ static void wss_audio_tx_task(void *arg)
             s_mic_level = (uint8_t)lvl;
         }
         if (s_ws && esp_websocket_client_is_connected(s_ws)) {
+            // Use a generous 2000 ms timeout: esp_websocket_client aborts the entire
+            // WebSocket connection on ANY write timeout (wlen == 0)!
             esp_websocket_client_send_bin(s_ws, (const char *)s_tx_pcma,
-                                          AUDIO_FRAME_SAMPLES, pdMS_TO_TICKS(100));
+                                          AUDIO_FRAME_SAMPLES, pdMS_TO_TICKS(2000));
         }
     }
 
@@ -92,6 +98,30 @@ static void wss_audio_tx_task(void *arg)
     vTaskDelete(NULL);
 }
 
+static void wss_audio_rx_task(void *arg)
+{
+    ESP_LOGI(TAG, "WSS audio RX task started");
+    while (s_running && s_call_state == CALL_STATE_IN_CALL) {
+        if (s_rx_queue && xQueueReceive(s_rx_queue, s_rx_pcma, pdMS_TO_TICKS(50)) == pdTRUE) {
+            int peak = 0;
+            for (int i = 0; i < AUDIO_FRAME_SAMPLES; i++) {
+                int16_t s = g711_alaw_to_linear(s_rx_pcma[i]);
+                s_rx_pcm[i] = s;
+                int v = abs(s);
+                if (v > peak) peak = v;
+            }
+            int lvl = (peak * 100) / 14000;
+            if (lvl > 100) lvl = 100;
+            s_spk_level = (uint8_t)lvl;
+            audio_hal_write_pcm(s_rx_pcm, AUDIO_FRAME_SAMPLES, 50);
+        }
+    }
+    s_spk_level = 0;
+    s_audio_rx_task = NULL;
+    ESP_LOGI(TAG, "WSS audio RX task stopped");
+    vTaskDelete(NULL);
+}
+
 static void enter_in_call(const char *peer)
 {
     audio_hal_ring_stop();
@@ -99,14 +129,18 @@ static void enter_in_call(const char *peer)
         strncpy(s_peer, peer, sizeof(s_peer) - 1);
         s_peer[sizeof(s_peer) - 1] = '\0';
     }
+    if (s_rx_queue) xQueueReset(s_rx_queue);
     s_call_state = CALL_STATE_IN_CALL;
     s_muted = false;
     s_call_start_us = esp_timer_get_time();
     app_state_set_muted(false);
     app_state_set_call(CALL_STATE_IN_CALL, s_peer, 0);
 
+    if (!s_audio_rx_task) {
+        xTaskCreate(wss_audio_rx_task, "wss_aud_rx", 3072, NULL, 5, &s_audio_rx_task);
+    }
     if (!s_audio_tx_task) {
-        xTaskCreate(wss_audio_tx_task, "wss_aud_tx", 4096, NULL, 6, &s_audio_tx_task);
+        xTaskCreate(wss_audio_tx_task, "wss_aud_tx", 4096, NULL, 5, &s_audio_tx_task);
     }
 }
 
@@ -203,19 +237,18 @@ static void handle_text_message(const char *data, int len)
 
 static void handle_binary_audio(const uint8_t *data, int len)
 {
-    if (s_call_state != CALL_STATE_IN_CALL || !data || len <= 0) return;
-    if (len > 320) len = 320;
-    int peak = 0;
-    for (int i = 0; i < len; i++) {
-        int16_t s = g711_alaw_to_linear(data[i]);
-        s_rx_pcm[i] = s;
-        int v = abs(s);
-        if (v > peak) peak = v;
+    // NEVER block inside ws_event_handler (holds esp_websocket_client internal lock)!
+    // Enqueue 160-byte PCMA frames non-blockingly for wss_audio_rx_task.
+    if (s_call_state != CALL_STATE_IN_CALL || !data || len <= 0 || !s_rx_queue) return;
+    int off = 0;
+    while (off + AUDIO_FRAME_SAMPLES <= len) {
+        if (xQueueSend(s_rx_queue, data + off, 0) != pdTRUE) {
+            uint8_t drop[AUDIO_FRAME_SAMPLES];
+            xQueueReceive(s_rx_queue, drop, 0);
+            xQueueSend(s_rx_queue, data + off, 0);
+        }
+        off += AUDIO_FRAME_SAMPLES;
     }
-    int lvl = (peak * 100) / 14000;
-    if (lvl > 100) lvl = 100;
-    s_spk_level = (uint8_t)lvl;
-    audio_hal_write_pcm(s_rx_pcm, (size_t)len, 50);
 }
 
 static void ws_event_handler(void *arg, esp_event_base_t base, int32_t event_id, void *event_data)
@@ -294,6 +327,7 @@ static void wss_housekeeping_task(void *arg)
 esp_err_t wss_client_start(void)
 {
     if (!s_lock) s_lock = xSemaphoreCreateMutex();
+    if (!s_rx_queue) s_rx_queue = xQueueCreate(8, AUDIO_FRAME_SAMPLES);
     if (s_running) wss_client_stop();
 
     app_config_get(&s_cfg);
@@ -310,10 +344,13 @@ esp_err_t wss_client_start(void)
     esp_websocket_client_config_t ws_cfg = {
         .uri = s_cfg.wss_url,
         .headers = s_auth_header,
-        .buffer_size = 1024,
+        .buffer_size = 2048,
         .task_stack = 6144,
         .reconnect_timeout_ms = 5000,
         .network_timeout_ms = 10000,
+        .ping_interval_sec = 20,
+        .pingpong_timeout_sec = 30,
+        .disable_pingpong_discon = true,
         .keep_alive_enable = true,
         .keep_alive_idle = 15,
         .keep_alive_interval = 5,
@@ -415,7 +452,7 @@ void wss_client_stop(void)
     }
     s_connected = false;
     s_registered = false;
-    for (int i = 0; i < 30 && (s_housekeeping_task || s_audio_tx_task); i++) {
+    for (int i = 0; i < 30 && (s_housekeeping_task || s_audio_tx_task || s_audio_rx_task); i++) {
         vTaskDelay(pdMS_TO_TICKS(50));
     }
 }
