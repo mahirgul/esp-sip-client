@@ -30,22 +30,37 @@ static uint16_t *s_page_b = NULL;
 static uint16_t *s_dma_strip = NULL;
 static uint16_t *s_draw_target = NULL;
 static SemaphoreHandle_t s_lock = NULL;
+static SemaphoreHandle_t s_tx_done_sem = NULL;
 static uint8_t s_last_brightness = 80;
 
 #define DMA_STRIP_LINES 16
+
+static bool IRAM_ATTR lcd_trans_done_cb(esp_lcd_panel_io_handle_t io,
+                                        esp_lcd_panel_io_event_data_t *edata,
+                                        void *user_ctx)
+{
+    BaseType_t hpw = pdFALSE;
+    if (s_tx_done_sem) {
+        xSemaphoreGiveFromISR(s_tx_done_sem, &hpw);
+    }
+    return hpw == pdTRUE;
+}
 
 static void panel_flush_fb(void)
 {
     if (!s_panel || !s_fb) return;
     if (!s_dma_strip) {
         esp_lcd_panel_draw_bitmap(s_panel, 0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT, s_fb);
+        if (s_tx_done_sem) xSemaphoreTake(s_tx_done_sem, pdMS_TO_TICKS(200));
         return;
     }
     for (int y = 0; y < DISPLAY_HEIGHT; y += DMA_STRIP_LINES) {
         int h = DISPLAY_HEIGHT - y;
         if (h > DMA_STRIP_LINES) h = DMA_STRIP_LINES;
         memcpy(s_dma_strip, s_fb + y * DISPLAY_WIDTH, (size_t)(DISPLAY_WIDTH * h) * sizeof(uint16_t));
-        esp_lcd_panel_draw_bitmap(s_panel, 0, y, DISPLAY_WIDTH, y + h, s_dma_strip);
+        if (esp_lcd_panel_draw_bitmap(s_panel, 0, y, DISPLAY_WIDTH, y + h, s_dma_strip) == ESP_OK) {
+            if (s_tx_done_sem) xSemaphoreTake(s_tx_done_sem, pdMS_TO_TICKS(100));
+        }
     }
 }
 
@@ -628,6 +643,7 @@ static void fb_text_at(int x, int y, const char *str, int scale, uint16_t color)
 esp_err_t ui_display_init(void)
 {
     s_lock = xSemaphoreCreateMutex();
+    s_tx_done_sem = xSemaphoreCreateBinary();
     size_t fb_bytes = DISPLAY_WIDTH * DISPLAY_HEIGHT * sizeof(uint16_t);
     s_fb = heap_caps_malloc(fb_bytes, MALLOC_CAP_SPIRAM);
     if (!s_fb) s_fb = heap_caps_malloc(fb_bytes, MALLOC_CAP_DEFAULT);
@@ -669,7 +685,7 @@ esp_err_t ui_display_init(void)
 
     esp_lcd_panel_io_handle_t io_handle = NULL;
     esp_lcd_panel_io_spi_config_t io_cfg = GC9A01_PANEL_IO_SPI_CONFIG(
-        PIN_LCD_CS, PIN_LCD_DC, NULL, NULL);
+        PIN_LCD_CS, PIN_LCD_DC, lcd_trans_done_cb, NULL);
     io_cfg.pclk_hz = LCD_SPI_HZ;
     ESP_ERROR_CHECK(esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)SPI2_HOST, &io_cfg, &io_handle));
 
