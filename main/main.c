@@ -364,13 +364,13 @@ static void on_button_event(board_btn_event_t ev)
             }
             int tx = 120, ty = 120;
             board_get_last_tap_xy(&tx, &ty);
-            if (ty < 58) {
+            if (ty < 48) {
                 app_state_dial_backspace();
                 return;
             }
-            if (ty >= 188) return;
-            int row = (ty < 90) ? 0 : (ty < 121) ? 1 : (ty < 152) ? 2 : 3;
-            int col = (tx < 94) ? 0 : (tx < 146) ? 1 : 2;
+            if (ty >= 204) return;
+            int row = (ty < 86) ? 0 : (ty < 124) ? 1 : (ty < 162) ? 2 : 3;
+            int col = (tx < 87) ? 0 : (tx < 153) ? 1 : 2;
             static const char PAD[4][3] = {
                 {'1', '2', '3'},
                 {'4', '5', '6'},

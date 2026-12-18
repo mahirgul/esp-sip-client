@@ -816,37 +816,37 @@ static void render_idle_page_content(uint16_t *dst, const app_state_t *st, ui_pa
         }
         fb_page_dots(UI_PAGE_CLOCK, green, dim);
     } else if (page == UI_PAGE_DIALPAD) {
-        // Top number display pill
-        fb_pill_3d(56, 30, 128, 25, 11, card_bg, st->dial_buf[0] ? cyan : card_bdr, st->dial_buf[0] != '\0');
+        // Top number display pill (compact at top to maximize keypad area)
+        fb_pill_3d(54, 22, 132, 24, 11, card_bg, st->dial_buf[0] ? cyan : card_bdr, st->dial_buf[0] != '\0');
         if (st->dial_buf[0]) {
             size_t dlen = strlen(st->dial_buf);
             const char *disp = (dlen > 10) ? (st->dial_buf + dlen - 10) : st->dial_buf;
-            fb_text_centered(36, disp, 2, white);
+            fb_text_centered(27, disp, 2, white);
         } else {
-            fb_text_centered(36, "DIAL...", 2, muted);
+            fb_text_centered(27, "DIAL...", 2, muted);
         }
 
-        // 4x3 3D Glossy Round-Safe Keypad Grid
+        // 4x3 Large Edge-Hugging 3D Glossy Keypad Grid
         static const char *KEYS[4][3] = {
             {"1", "2", "3"},
             {"4", "5", "6"},
             {"7", "8", "9"},
             {"<", "0", "OK"},
         };
-        static const int ROW_Y[4] = {60, 91, 122, 153};
-        static const int ROW_W[4] = {48, 52, 52, 48};
+        static const int ROW_Y[4] = {50, 88, 126, 164};
+        static const int ROW_W[4] = {58, 64, 64, 56};
         static const int ROW_X[4][3] = {
-            {42, 96, 150},
-            {34, 94, 154},
-            {34, 94, 154},
-            {42, 96, 150},
+            {28, 91, 154},
+            {18, 88, 158},
+            {18, 88, 158},
+            {32, 92, 152},
         };
         for (int r = 0; r < 4; r++) {
             for (int c = 0; c < 3; c++) {
                 int kx = ROW_X[r][c];
                 int ky = ROW_Y[r];
                 int kw = ROW_W[r];
-                int kh = 27;
+                int kh = 34;
                 uint16_t kbg = card_bg;
                 uint16_t kbdr = card_bdr;
                 uint16_t ktxt = white;
@@ -866,10 +866,12 @@ static void render_idle_page_content(uint16_t *dst, const app_state_t *st, ui_pa
                     glow = ready;
                 }
 
-                fb_pill_3d(kx, ky, kw, kh, 9, kbg, kbdr, glow);
+                fb_pill_3d(kx, ky, kw, kh, 11, kbg, kbdr, glow);
                 const char *lbl = KEYS[r][c];
-                int tw = (int)strlen(lbl) * 12 - 2;
-                fb_text_at(kx + (kw - tw) / 2, ky + 7, lbl, 2, ktxt);
+                int sc = (strlen(lbl) == 1) ? 3 : 2;
+                int tw = (int)strlen(lbl) * (6 * sc) - sc;
+                int th = 7 * sc;
+                fb_text_at(kx + (kw - tw) / 2, ky + (kh - th) / 2, lbl, sc, ktxt);
             }
         }
         fb_page_dots(UI_PAGE_DIALPAD, blue, dim);
